@@ -97,6 +97,8 @@ export default function ProfilePage() {
             {draft.calorieAdjustKcal ? `，热量修正 ${draft.calorieAdjustKcal > 0 ? "+" : ""}${draft.calorieAdjustKcal} 千卡` : ""}
             ；蛋白质 {cfg.proteinPerKg} g/kg，脂肪占热量 {Math.round(cfg.fatRatio * 100)}%，其余为碳水。
             {draft.targetOverride && Object.values(draft.targetOverride).some((v) => v !== undefined) && " 有数字被你手动固定，清掉后会回到公式。"}
+            {draft.mode === "gain" && (draft.fiberStyle ?? "low") === "low" &&
+              " 增重少纤维：膳食纤维主要靠水果（香蕉、圣女果等），叶菜和大份蔬菜不会列入采购；菜单会少选蔬菜菜。"}
           </p>
         </Card>
       </div>
@@ -209,6 +211,16 @@ function ProfileForm({ draft, onChange }: { draft: Profile; onChange: (p: Profil
                 <option value="steady">稳健（+300 千卡）</option>
                 <option value="fast">加速（+500 千卡）</option>
               </Select>
+            </Field>
+            <Field label="膳食纤维" hint="少纤维更易吃够热量；排餐会降低高纤维菜权重" className="col-span-2">
+              <Segmented
+                value={f.fiberStyle ?? "low"}
+                onChange={(v) => set("fiberStyle", v)}
+                options={[
+                  { value: "low", label: "少纤维增重（推荐）" },
+                  { value: "standard", label: "标准" },
+                ]}
+              />
             </Field>
           </>
         ) : (

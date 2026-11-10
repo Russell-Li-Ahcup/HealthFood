@@ -1,5 +1,6 @@
 import { addDaysKey, diffDays, enumerateDays } from "@/lib/dates";
 import { dayGroupScore, groupGrams } from "@/lib/nutrition/foodGroups";
+import { minimalVegetables, type FiberStyle } from "@/lib/nutrition/fiber";
 import { MEALS_FOR_COUNT, MODE_CONFIG } from "@/lib/nutrition/modes";
 import { itemsGrams, itemsNutrients, scaleItems } from "@/lib/nutrition/recipe";
 import { scaleNutrients } from "@/lib/nutrition/targets";
@@ -11,10 +12,12 @@ import {
   type MealType,
   type Mode,
   type Nutrients,
+  type Product,
   type Recipe,
   type RecipeItem,
   type Settings,
 } from "@/lib/schema/data";
+import { applyMealToStock, initIngredientStock, recipeFitsStock } from "@/lib/inventory/availability";
 import { lastTripOnOrBefore } from "@/lib/shopping/schedule";
 import { computeDayBudgets, eatOutKcal, eatOutNutrients } from "./eatOut";
 import { hashString, mulberry32, weightedPick } from "./random";
@@ -26,10 +29,12 @@ export interface PlanInput {
   /** 只重新生成该日期及之后的餐（之前的保持不变）。 */
   fromDate: string;
   mode: Mode;
+  fiberStyle?: FiberStyle;
   daily: Nutrients;
   settings: Settings;
   recipes: Recipe[];
   ingredients: Ingredient[];
+  products?: Product[];
   inventory: InventoryItem[];
   existing: MealEntry[];
   tripDates: string[];
@@ -39,6 +44,8 @@ export interface PlanInput {
   onlyIds?: Set<string>;
   /** 每个餐位要避开的菜谱（换一个时避开当前菜）。 */
   avoid?: Record<string, string>;
+  /** 本段开始日之前的在家餐（用于扣库存）。 */
+  priorEntries?: MealEntry[];
 }
 
 const PROTEIN_CATS = new Set(["meat", "seafood", "egg", "bean"]);
@@ -80,6 +87,7 @@ function isFeasible(recipe: Recipe, date: string, ctx: Ctx): boolean {
 interface Ctx {
   input: PlanInput;
   ing: Map<string, Ingredient>;
+  products?: Map<string, Product>;
   rand: () => number;
   /** date -> recipeIds used */
   usedByDate: Map<string, Set<string>>;
@@ -91,7 +99,17 @@ function scoreCandidate(recipe: Recipe, scale: number, target: Nutrients, date: 
   const w = MODE_CONFIG[ctx.input.mode].weights;
   const n = scaleNutrients(ctx.baseNutrients.get(recipe.id)!, scale);
   const rel = (a: number, b: number) => (b > 0 ? Math.abs(a - b) / b : 0);
-  const macro = -(rel(n.kcal, target.kcal) + rel(n.proteinG, target.proteinG) + rel(n.fatG, target.fatG) + rel(n.carbG, target.carbG)) / 2;
+  const macro =
+    -(rel(n.kcal, target.kcal) + rel(n.proteinG, target.proteinG) + rel(n.fatG, target.fatG) + rel(n.carbG, target.carbG)) / 2;
+  const fiberStyle = ctx.input.fiberStyle ?? (ctx.input.mode === "gain" ? "low" : "standard");
+  const fiberT = Math.max(8, target.fiberG);
+  let fiberScore = 0;
+  if (fiberStyle === "low") {
+    if (n.fiberG > fiberT) fiberScore -= ((n.fiberG - fiberT) / fiberT) * 1.4;
+    else fiberScore += Math.min(0.25, ((fiberT - n.fiberG) / fiberT) * 0.35);
+  } else {
+    fiberScore -= rel(n.fiberG, fiberT) * 0.25;
+  }
 
   let variety = 0;
   for (const offset of [1, 2]) {
@@ -116,17 +134,39 @@ function scoreCandidate(recipe: Recipe, scale: number, target: Nutrients, date: 
 
   const grams = itemsGrams(recipe.items) || 1;
   const density = Math.min(1, ((ctx.baseNutrients.get(recipe.id)!.kcal / grams) * 100) / 200);
-  const prefer = MODE_CONFIG[ctx.input.mode].preferTags;
-  const tags = recipe.tags.filter((t) => prefer.includes(t)).length;
+  const modeCfg = MODE_CONFIG[ctx.input.mode];
+  const prefer = modeCfg.preferTags;
+  const tags = recipe.tags.filter((t) => prefer.includes(t)).length - recipe.tags.filter((t) => modeCfg.avoidTags.includes(t)).length * (fiberStyle === "low" ? 1.2 : 0.35);
 
   let foodGroup = 0;
+  let produce = 0;
+  const scaled = scaleItems(recipe.items, scale);
+  const minimalVeg = minimalVegetables({ mode: ctx.input.mode, fiberStyle });
+  if (minimalVeg) {
+    const added = groupGrams(scaled, ctx.ing);
+    produce += added.fruit / 120;
+    produce -= added.vegetable / 60;
+    if (recipe.tags.includes("高纤维") || recipe.tags.includes("清淡")) produce -= 0.6;
+  }
   if (w.foodGroup > 0) {
-    const scaled = scaleItems(recipe.items, scale);
-    foodGroup = (dayGroupScore(groupGrams([...dayItems, ...scaled], ctx.ing)) - dayGroupScore(groupGrams(dayItems, ctx.ing))) * 3;
+    const before = groupGrams(dayItems, ctx.ing);
+    const after = groupGrams([...dayItems, ...scaled], ctx.ing);
+    foodGroup =
+      (dayGroupScore(after, ctx.input.mode, fiberStyle) - dayGroupScore(before, ctx.input.mode, fiberStyle)) * (minimalVeg ? 1.2 : 3);
   }
   const fresh = recipe.items.filter((i) => !ctx.usedIngredients.has(i.ingredientId)).length / (recipe.items.length || 1);
 
-  return w.macro * macro + w.variety * variety + w.expiry * expiry + w.density * density + w.tags * tags + w.foodGroup * foodGroup + w.diversity * fresh;
+  return (
+    w.macro * macro +
+    fiberScore +
+    w.variety * variety +
+    w.expiry * expiry +
+    w.density * density +
+    w.tags * tags +
+    w.foodGroup * foodGroup +
+    w.diversity * fresh +
+    produce * (minimalVeg ? 0.9 : 0)
+  );
 }
 
 function bestScale(recipeKcal: number, targetKcal: number): number {
@@ -135,17 +175,24 @@ function bestScale(recipeKcal: number, targetKcal: number): number {
 }
 
 function entryNutrients(e: MealEntry, ctx: Ctx): Nutrients {
-  return itemsNutrients(e.items, ctx.ing);
+  return itemsNutrients(e.items, ctx.ing, ctx.products);
 }
 
 /** 按营养目标随机排出一段日期的菜（默认一周，采购流程里是下次采购前的 X 天）。 */
 export function generateWeek(input: PlanInput): MealEntry[] {
   const ing = new Map(input.ingredients.map((i) => [i.id, i]));
+  const products = input.products?.length ? new Map(input.products.map((p) => [p.id, p])) : undefined;
   const excluded = new Set(input.settings.dietTags);
   const recipes = input.recipes.filter((r) => r.items.length > 0 && r.items.every((i) => ing.has(i.ingredientId) && !excluded.has(i.ingredientId)));
+  const productList = input.products ?? [];
+  const stock = initIngredientStock(input.inventory, productList, input.weekStart);
+  for (const e of [...(input.priorEntries ?? []), ...input.existing]) {
+    if (e.kind === "home" && e.items.length > 0 && e.date < input.fromDate) applyMealToStock(stock, e, ing);
+  }
   const ctx: Ctx = {
     input,
     ing,
+    products,
     rand: mulberry32(input.seed ^ hashString(input.weekStart)),
     usedByDate: new Map(),
     usedIngredients: new Set(),
@@ -200,7 +247,10 @@ export function generateWeek(input: PlanInput): MealEntry[] {
     const dayEntries: MealEntry[] = [];
     for (const s of slots) {
       if (!s.regenerable) {
-        if (s.prev) dayEntries.push(s.prev);
+        if (s.prev) {
+          dayEntries.push(s.prev);
+          applyMealToStock(stock, s.prev, ing);
+        }
         continue;
       }
       const share = regenShare > 0 ? (split[s.meal] ?? 0) / regenShare : 0;
@@ -209,6 +259,11 @@ export function generateWeek(input: PlanInput): MealEntry[] {
       let pool = recipes.filter((r) => r.mealTypes.includes(type) && r.id !== input.avoid?.[s.id]);
       const feasible = pool.filter((r) => isFeasible(r, date, ctx));
       if (feasible.length > 0) pool = feasible;
+      const stocked = pool.filter((r) => {
+        const scale = bestScale(ctx.baseNutrients.get(r.id)!.kcal, target.kcal);
+        return recipeFitsStock(scaleItems(r.items, scale), stock, ing);
+      });
+      if (stocked.length > 0) pool = stocked;
       if (pool.length === 0) {
         dayEntries.push({ id: s.id, date, mealType: s.meal, kind: "home", scale: 1, locked: false, eaten: false, items: [], updatedAt: input.now });
         continue;
@@ -229,7 +284,7 @@ export function generateWeek(input: PlanInput): MealEntry[] {
       used.add(pick.recipe.id);
       const p = mainProtein(items, ing);
       if (p) dayProteins.add(p);
-      dayEntries.push({
+      const placed: MealEntry = {
         id: s.id,
         date,
         mealType: s.meal,
@@ -240,7 +295,9 @@ export function generateWeek(input: PlanInput): MealEntry[] {
         eaten: false,
         items,
         updatedAt: input.now,
-      });
+      };
+      dayEntries.push(placed);
+      applyMealToStock(stock, placed, ing);
     }
 
     // Day-level correction: nudge the last regenerated meal if the day is off by more than 10%.
@@ -265,11 +322,11 @@ export function generateWeek(input: PlanInput): MealEntry[] {
   return result;
 }
 
-export function dayNutrients(entries: MealEntry[], ingredients: Map<string, Ingredient>): Nutrients {
+export function dayNutrients(entries: MealEntry[], ingredients: Map<string, Ingredient>, products?: Map<string, Product>): Nutrients {
   return entries.reduce<Nutrients>(
     (sum, e) => {
       if (e.kind === "skip") return sum;
-      const n = e.kind === "eat_out" ? eatOutNutrientsOf(e) : itemsNutrients(e.items, ingredients);
+      const n = e.kind === "eat_out" ? eatOutNutrientsOf(e) : itemsNutrients(e.items, ingredients, products);
       return {
         kcal: sum.kcal + n.kcal,
         proteinG: sum.proteinG + n.proteinG,

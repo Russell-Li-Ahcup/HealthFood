@@ -9,7 +9,9 @@ import { Button, Card, cn, Empty, PageTitle, Progress } from "@/components/ui";
 import { effectiveTripDates, generatePlan } from "@/lib/actions";
 import { formatDay, isoWeekday, todayKey, WEEKDAY_LABEL, weekStartOf } from "@/lib/dates";
 import { fmt, useTargets } from "@/lib/hooks";
-import { MODE_CONFIG } from "@/lib/nutrition/modes";
+import { formatMealTimeLabel } from "@/lib/nutrition/meal-times";
+import { MEALS_FOR_COUNT, MODE_CONFIG } from "@/lib/nutrition/modes";
+import { MEAL_LABEL } from "@/lib/schema/data";
 import { useCycleView } from "@/lib/plan-view";
 import { cycleContaining, shoppingCycle } from "@/lib/shopping/schedule";
 import { isUserPlannedMeal } from "@/lib/schema/data";
@@ -18,6 +20,13 @@ import { useDataStore } from "@/lib/store/data-store";
 export default function PlanPage() {
   const mode = useDataStore((s) => s.data.profile?.mode ?? "maintain");
   const settings = useDataStore((s) => s.data.settings);
+  const mealScheduleHint = useMemo(
+    () =>
+      MEALS_FOR_COUNT[settings.mealsPerDay]
+        .map((m) => `${MEAL_LABEL[m]} ${formatMealTimeLabel(m, settings)}`)
+        .join(" · "),
+    [settings],
+  );
   const shoppingTrips = useDataStore((s) => s.data.shoppingTrips);
   const targets = useTargets();
   const today = todayKey();
@@ -92,7 +101,7 @@ export default function PlanPage() {
       <BmiModeHint />
       {hasPlan && userMealCount > 0 ? (
         <p className="rounded-xl bg-brand-50/80 px-3 py-2 text-xs text-brand-800 ring-1 ring-brand-100">
-          已安排 {userMealCount} 餐「我的」菜单；灰色格为系统营养占位（采购仍按占位计算），点进可改成自己的菜。
+          已安排 {userMealCount} 餐「我的」菜单；灰色/琥珀格为系统推荐占位，琥珀表示库存不够，点「换一个」优先换有库存的菜。
         </p>
       ) : (
         <p className="rounded-xl bg-white px-3 py-2 text-xs text-gray-500 ring-1 ring-gray-100">
@@ -116,6 +125,7 @@ export default function PlanPage() {
             <span className="flex items-center gap-1">
               <Info size={13} /> {MODE_CONFIG[mode].label} · 本段合计 {fmt(weekKcal)} 千卡 · 已锁定/已吃/外出的餐会保留
             </span>
+            <span className="text-gray-400">建议用餐：{mealScheduleHint}</span>
           </div>
           <div className={cn("grid gap-3", length <= 2 ? "max-w-xl md:grid-cols-1" : length <= 4 ? "md:grid-cols-2 xl:grid-cols-4" : "md:grid-cols-2 xl:grid-cols-7")}>
             {days.map((d) => {

@@ -50,12 +50,22 @@ export function suggestAdjustment(profile: Profile, logs: WeightLog[], today = n
   if (profile.mode === "gain") {
     const rate = weeklyRate(recent);
     if (rate === null) return null;
-    if (rate < 0.2) {
-      delta = 150;
-      reason = `最近两周平均每周增重 ${rate.toFixed(2)} kg，低于 0.2 kg，建议每天多吃 150 千卡`;
-    } else if (rate > 0.7) {
+    const [lo, hi] = MODE_CONFIG.gain.gainWeeklyRate;
+    const pace = profile.gainPace === "fast" ? 1.15 : 1;
+    const slow = lo * pace;
+    const fast = hi * pace;
+    if (rate < slow * 0.6) {
+      delta = 200;
+      reason = `最近两周每周约增 ${rate.toFixed(2)} kg，明显偏慢（目标约 ${slow.toFixed(2)}–${fast.toFixed(2)} kg），建议每天多吃 200 千卡`;
+    } else if (rate < slow) {
+      delta = 100;
+      reason = `最近两周每周约增 ${rate.toFixed(2)} kg，略慢于 ${slow.toFixed(2)} kg，建议每天多吃 100 千卡`;
+    } else if (rate > fast * 1.25) {
       delta = -150;
-      reason = `最近两周平均每周增重 ${rate.toFixed(2)} kg，超过 0.7 kg（可能增脂过多），建议每天少吃 150 千卡`;
+      reason = `最近两周每周约增 ${rate.toFixed(2)} kg，偏快（可能增脂偏多），建议每天少吃 150 千卡`;
+    } else if (rate > fast) {
+      delta = -75;
+      reason = `最近两周每周约增 ${rate.toFixed(2)} kg，略快于 ${fast.toFixed(2)} kg，建议每天少吃 75 千卡`;
     }
   } else {
     const baseline = profile.baselineWeightKg ?? profile.weightKg;

@@ -3,7 +3,7 @@
 import { useMemo } from "react";
 import { effectiveTripDates } from "@/lib/actions";
 import { enumerateDays, weekDays } from "@/lib/dates";
-import { useIngredientMap, useTargets } from "@/lib/hooks";
+import { useIngredientMap, useProductMap, useTargets } from "@/lib/hooks";
 import { MEALS_FOR_COUNT } from "@/lib/nutrition/modes";
 import { computeDayBudgets, type DayBudget } from "@/lib/planner/eatOut";
 import { dayNutrients } from "@/lib/planner/generate";
@@ -25,6 +25,7 @@ export function useWeekView(weekStart: string) {
   const settings = useDataStore((s) => s.data.settings);
   const shoppingTrips = useDataStore((s) => s.data.shoppingTrips);
   const ing = useIngredientMap();
+  const products = useProductMap();
   const targets = useTargets();
 
   return useMemo(() => {
@@ -41,14 +42,14 @@ export function useWeekView(weekStart: string) {
       return {
         date,
         entries: list,
-        total: dayNutrients(list, ing),
+        total: dayNutrients(list, ing, products),
         budget,
         targetKcal: (targets?.kcal ?? 0) - budget.carryInKcal,
         isTrip: tripSet.has(date),
       };
     });
     return { days, tripDates: trips, hasPlan: days.some((d) => d.entries.length > 0) };
-  }, [weekStart, entries, settings, shoppingTrips, ing, targets]);
+  }, [weekStart, entries, settings, shoppingTrips, ing, products, targets]);
 }
 
 /** 一次采购覆盖的那几天：营养参考 → 随机菜品 → 决定买多少。 */
@@ -57,6 +58,7 @@ export function useCycleView(cycleStart: string, cycleEnd: string) {
   const settings = useDataStore((s) => s.data.settings);
   const shoppingTrips = useDataStore((s) => s.data.shoppingTrips);
   const ing = useIngredientMap();
+  const products = useProductMap();
   const targets = useTargets();
 
   return useMemo(() => {
@@ -73,7 +75,7 @@ export function useCycleView(cycleStart: string, cycleEnd: string) {
       return {
         date,
         entries: list,
-        total: dayNutrients(list, ing),
+        total: dayNutrients(list, ing, products),
         budget,
         targetKcal: (targets?.kcal ?? 0) - budget.carryInKcal,
         isTrip: tripSet.has(date),
@@ -85,5 +87,5 @@ export function useCycleView(cycleStart: string, cycleEnd: string) {
       hasPlan: days.some((d) => d.entries.some((e) => e.recipeId || e.kind !== "home")),
       length: dates.length,
     };
-  }, [cycleStart, cycleEnd, entries, settings, shoppingTrips, ing, targets]);
+  }, [cycleStart, cycleEnd, entries, settings, shoppingTrips, ing, products, targets]);
 }

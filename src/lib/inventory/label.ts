@@ -1,4 +1,6 @@
 import { serveStyle } from "@/lib/food/serve";
+import { productBuysByCount, productPieceWeightG } from "@/lib/product-count";
+import { formatPackSize, packPurchaseLabel } from "@/lib/product-pack";
 import type { Ingredient, InventoryItem, Product } from "@/lib/schema/data";
 
 export function inventoryIngredientId(item: InventoryItem, products: Map<string, Product>): string | undefined {
@@ -16,10 +18,21 @@ export function stockQtyText(quantityG: number, product?: Product, ingredient?: 
   const style = serveStyle(product, ingredient);
   if (style.unit === "ml") return `${fmt(n)} ml`;
   if (style.unit === "piece") return `${fmt(style.fromGrams(n), 1)} ${style.unitLabel}`;
+  if (product?.countUnit) {
+    const pieceG = productPieceWeightG(product, ingredient);
+    if (pieceG > 0) {
+      const pieces = n / pieceG;
+      if (pieces >= 0.35) return `${fmt(pieces, 1)} ${product.countUnit} · ${grams}`;
+    }
+  }
   const packG = product?.packG;
-  if (packG && packG > 0) {
+  if (packG && packG > 0 && !productBuysByCount(product)) {
     const packs = n / packG;
-    if (packs >= 0.15) return `${fmt(packs, 1)} 包 · ${grams}`;
+    if (packs >= 0.15) {
+      const label = packPurchaseLabel(product);
+      if (product?.packUnit === "ml") return `${fmt(packs, 1)} ${label} · ${fmt(n)} ml`;
+      return `${fmt(packs, 1)} ${label} · ${grams}`;
+    }
   }
   return grams;
 }

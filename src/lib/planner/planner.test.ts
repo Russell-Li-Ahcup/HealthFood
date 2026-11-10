@@ -165,7 +165,7 @@ describe("shopping", () => {
     const trips = buildTrips({ tripDates: ["2026-10-12", "2026-10-15"], entries: week, ingredients, products: [], inventory: [], existingTrips: [], today: "2026-10-12", now });
     expect(trips).toHaveLength(2);
     expect(trips[0].coversTo).toBe("2026-10-14");
-    expect(trips[0].items).toEqual([]);
+    expect(trips[0].items.length).toBeGreaterThan(0);
     const riceProduct = { id: "bag-rice", name: "大米 5kg", ingredientId: "p-rice", packG: 5000, repeat: true, boughtCount: 0, updatedAt: now };
     const withNeed = buildTrips({
       tripDates: ["2026-10-12", "2026-10-15"],
@@ -189,6 +189,22 @@ describe("shopping", () => {
       now,
     });
     expect(withStock[0].items.find((i) => i.productId === "bag-rice")).toBeUndefined();
+  });
+
+  it("fills ingredient lines when there is no product archive", () => {
+    const week = generateWeek(input());
+    const trips = buildTrips({
+      tripDates: ["2026-10-12"],
+      entries: week,
+      ingredients,
+      products: [],
+      inventory: [],
+      existingTrips: [],
+      today: "2026-10-12",
+      now,
+    });
+    expect(trips[0].items.length).toBeGreaterThan(0);
+    expect(trips[0].items.some((i) => i.ingredientId && !i.productId)).toBe(true);
   });
 
   it("recipe nutrients are sane", () => {

@@ -1,4 +1,5 @@
-import type { Category, Ingredient, RecipeItem } from "@/lib/schema/data";
+import type { FiberStyle } from "@/lib/nutrition/fiber";
+import type { Category, Ingredient, Mode, RecipeItem } from "@/lib/schema/data";
 
 export type FoodGroup = "vegetable" | "fruit" | "protein" | "dairy" | "beanNut" | "grain";
 
@@ -30,13 +31,26 @@ export function groupGrams(items: RecipeItem[], ingredients: Map<string, Ingredi
 }
 
 /** 每组达成率 0..1：在区间内为 1，不足按比例，超出按超出比例扣分。 */
-export function groupAchievement(grams: number, group: FoodGroup): number {
-  const { min, max } = FOOD_GROUPS[group];
+export function groupBounds(mode: Mode, fiberStyle: FiberStyle, group: FoodGroup): { min: number; max: number } {
+  const base = FOOD_GROUPS[group];
+  if (mode === "gain" && fiberStyle === "low") {
+    if (group === "vegetable") return { min: 0, max: 100 };
+    if (group === "fruit") return { min: 180, max: 450 };
+  }
+  return { min: base.min, max: base.max };
+}
+
+export function groupAchievement(grams: number, group: FoodGroup, mode: Mode = "maintain", fiberStyle: FiberStyle = "standard"): number {
+  const { min, max } = groupBounds(mode, fiberStyle, group);
+  if (min <= 0) {
+    if (grams <= max) return 1;
+    return Math.max(0, 1 - (grams - max) / Math.max(max, 1));
+  }
   if (grams < min) return grams / min;
   if (grams > max) return Math.max(0, 1 - (grams - max) / max);
   return 1;
 }
 
-export function dayGroupScore(totals: Record<FoodGroup, number>): number {
-  return GROUP_KEYS.reduce((s, k) => s + groupAchievement(totals[k], k), 0) / GROUP_KEYS.length;
+export function dayGroupScore(totals: Record<FoodGroup, number>, mode: Mode = "maintain", fiberStyle: FiberStyle = "standard"): number {
+  return GROUP_KEYS.reduce((s, k) => s + groupAchievement(totals[k], k, mode, fiberStyle), 0) / GROUP_KEYS.length;
 }

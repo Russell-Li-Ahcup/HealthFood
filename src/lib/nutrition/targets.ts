@@ -1,5 +1,6 @@
 import { differenceInYears, parseISO } from "date-fns";
 import type { MealType, Nutrients, Profile, WeightLog } from "@/lib/schema/data";
+import { dailyFiberTargetG, effectiveFiberStyle } from "./fiber";
 import { MODE_CONFIG } from "./modes";
 
 export const ACTIVITY_LEVELS = [
@@ -70,7 +71,7 @@ export function computeTargets(profile: Profile, logs: WeightLog[], today = new 
     proteinG,
     fatG,
     carbG,
-    fiberG: Math.round((kcal / 1000) * 14),
+    fiberG: dailyFiberTargetG(kcal, effectiveFiberStyle(profile)),
     waterMl: Math.round(weightKg * 35),
     bmi: bmiInfo(weightKg, profile.heightCm),
     bmr: Math.round(b),

@@ -1,11 +1,22 @@
-import type { Ingredient, Nutrients, RecipeItem } from "@/lib/schema/data";
+import type { Ingredient, Nutrients, Product, RecipeItem } from "@/lib/schema/data";
 import { addNutrients, scaleNutrients, ZERO } from "./targets";
 
-export function itemsNutrients(items: RecipeItem[], ingredients: Map<string, Ingredient>): Nutrients {
+/** 包装「每份」营养换算成每 100g，份量的克数来自包装标注。 */
+export function servingToPer100g(serving: Nutrients, servingG: number): Nutrients {
+  if (servingG <= 0) return { ...serving };
+  return scaleNutrients(serving, 100 / servingG);
+}
+
+export function itemsNutrients(items: RecipeItem[], ingredients: Map<string, Ingredient>, products?: Map<string, Product>): Nutrients {
   let total = ZERO;
   for (const item of items) {
+    const product = item.productId && products?.get(item.productId);
+    if (product?.per100g) {
+      total = addNutrients(total, scaleNutrients(product.per100g, item.grams / 100));
+      continue;
+    }
     const ing = ingredients.get(item.ingredientId);
-    if (ing) total = addNutrients(total, scaleNutrients(ing.per100g, item.grams / 100));
+    if (ing) total = addNutrients(total, scaleNutrients(ing.per100g, (item.grams / 100) * ing.edibleRatio));
   }
   return total;
 }

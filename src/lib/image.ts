@@ -1,13 +1,19 @@
-/** 商品包装照：列表能认出来即可。压小后才适合塞进本地数据和云同步 JSON。 */
-export const IMAGE_MAX_EDGE = 280;
-export const IMAGE_MIN_EDGE = 120;
-export const IMAGE_TARGET_BYTES = 18_000;
-export const IMAGE_HARD_MAX_BYTES = 32_000;
+import { packProductPhotos, productCoverImage } from "@/lib/product-photos";
+
+/** 商品包装照：本机保留清晰图，仅在上限内轻量压缩。 */
+export const IMAGE_LOCAL_MAX_EDGE = 1280;
+export const IMAGE_LOCAL_MIN_EDGE = 720;
+export const IMAGE_LOCAL_MAX_BYTES = 1_000_000;
 export const IMAGE_MAX_INPUT_BYTES = 12 * 1024 * 1024;
 
-const START_QUALITY = 0.52;
-const MIN_QUALITY = 0.32;
-const QUALITY_STEP = 0.08;
+const START_QUALITY = 0.9;
+const MID_QUALITY = 0.82;
+const MIN_QUALITY = 0.74;
+const QUALITY_STEP = 0.04;
+
+/** @deprecated 旧逻辑用 18KB，现改为本地上限。保留导出以免旧测试引用。 */
+export const IMAGE_TARGET_BYTES = IMAGE_LOCAL_MAX_BYTES;
+export const IMAGE_HARD_MAX_BYTES = IMAGE_LOCAL_MAX_BYTES;
 
 export function dataUrlBytes(dataUrl: string): number {
   const comma = dataUrl.indexOf(",");
@@ -17,7 +23,7 @@ export function dataUrlBytes(dataUrl: string): number {
 }
 
 export function imageNeedsShrink(dataUrl: string): boolean {
-  return dataUrl.startsWith("data:image/") && dataUrlBytes(dataUrl) > IMAGE_TARGET_BYTES;
+  return dataUrl.startsWith("data:image/") && dataUrlBytes(dataUrl) > IMAGE_LOCAL_MAX_BYTES;
 }
 
 function blobToDataUrl(blob: Blob): Promise<string> {
@@ -50,23 +56,27 @@ function drawScaled(source: ImageBitmap, edge: number): HTMLCanvasElement {
   return canvas;
 }
 
-async function encodeToBudget(source: ImageBitmap): Promise<string> {
-  let edge = Math.min(IMAGE_MAX_EDGE, Math.max(source.width, source.height));
+/** 优先保持清晰度，只有超过本地上限才逐步降质量 / 略缩小边长。 */
+async function encodeForLocal(source: ImageBitmap): Promise<string> {
+  let edge = Math.min(IMAGE_LOCAL_MAX_EDGE, Math.max(source.width, source.height));
   let best: { url: string; bytes: number } | undefined;
 
-  for (let round = 0; round < 6; round++) {
+  for (let round = 0; round < 8; round++) {
     const canvas = drawScaled(source, edge);
-    for (let quality = START_QUALITY; quality >= MIN_QUALITY - 1e-6; quality -= QUALITY_STEP) {
+    for (const quality of [START_QUALITY, MID_QUALITY, ...Array.from({ length: 5 }, (_, i) => MID_QUALITY - (i + 1) * QUALITY_STEP), MIN_QUALITY]) {
+      if (quality < MIN_QUALITY - 1e-6) continue;
       const blob = await canvasToJpeg(canvas, quality);
       if (!best || blob.size < best.bytes) best = { url: await blobToDataUrl(blob), bytes: blob.size };
-      if (blob.size <= IMAGE_TARGET_BYTES) return best.url;
+      if (blob.size <= IMAGE_LOCAL_MAX_BYTES) return best.url;
     }
-    if (edge <= IMAGE_MIN_EDGE) break;
-    edge = Math.max(IMAGE_MIN_EDGE, Math.round(edge * 0.72));
+    if (edge <= IMAGE_LOCAL_MIN_EDGE) break;
+    edge = Math.max(IMAGE_LOCAL_MIN_EDGE, Math.round(edge * 0.88));
   }
 
   if (!best) throw new Error("无法压缩图片");
-  if (best.bytes > IMAGE_HARD_MAX_BYTES) throw new Error("照片压缩后仍然太大，请换一张更简单的包装图");
+  if (best.bytes > IMAGE_LOCAL_MAX_BYTES) {
+    throw new Error(`照片超过本机上限（约 ${Math.round(IMAGE_LOCAL_MAX_BYTES / 1024)}KB），请换一张更小的图或先裁剪后再添加`);
+  }
   return best.url;
 }
 
@@ -82,53 +92,86 @@ async function bitmapFrom(source: Blob | File): Promise<ImageBitmap> {
   }
 }
 
-/** 把用户拍的包装照片压成小 JPEG，方便存在本地数据和云同步里。 */
+export function formatImageBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+/** 把包装照片存成本机 JPEG；超上限才压缩，默认尽量清晰。 */
 export async function compressImage(file: File): Promise<string> {
   if (file.size > IMAGE_MAX_INPUT_BYTES) throw new Error("照片超过 12MB，请换一张或先在相册里缩小");
   const bitmap = await bitmapFrom(file);
   try {
-    return await encodeToBudget(bitmap);
+    return await encodeForLocal(bitmap);
   } finally {
     bitmap.close();
   }
 }
 
-/** 把已存的 data URL 再压一遍（启动时收拾旧照片）。 */
+/** 启动时只收拾超过本地上限的旧图，不会把清晰图压糊。 */
 export async function compressDataUrl(dataUrl: string): Promise<string> {
   if (!imageNeedsShrink(dataUrl)) return dataUrl;
   const response = await fetch(dataUrl);
   const blob = await response.blob();
   const bitmap = await bitmapFrom(blob);
   try {
-    const next = await encodeToBudget(bitmap);
+    const next = await encodeForLocal(bitmap);
     return dataUrlBytes(next) < dataUrlBytes(dataUrl) ? next : dataUrl;
   } finally {
     bitmap.close();
   }
 }
 
-export async function shrinkOversizedProductImages<T extends { products: { image?: string; updatedAt: string }[] }>(
-  data: T,
-  now: string,
-): Promise<T | null> {
+type ShrinkProduct = { image?: string; productPhotos?: { role: string; dataUrl: string }[]; updatedAt: string };
+
+async function shrinkPhotoList<T extends ShrinkProduct>(product: T, now: string): Promise<{ product: T; changed: boolean }> {
   let changed = false;
-  const products = [];
-  for (const product of data.products) {
-    if (!product.image || !imageNeedsShrink(product.image)) {
-      products.push(product);
-      continue;
-    }
+  let image = product.image;
+  if (image && imageNeedsShrink(image)) {
     try {
-      const image = await compressDataUrl(product.image);
-      if (image !== product.image) {
-        products.push({ ...product, image, updatedAt: now });
+      const next = await compressDataUrl(image);
+      if (next !== image) {
+        image = next;
         changed = true;
-      } else {
-        products.push(product);
       }
     } catch {
-      products.push(product);
+      /* keep */
     }
   }
-  return changed ? { ...data, products } : null;
+  let productPhotos = product.productPhotos;
+  if (productPhotos?.length) {
+    const nextPhotos = [];
+    for (const ph of productPhotos) {
+      if (!imageNeedsShrink(ph.dataUrl)) {
+        nextPhotos.push(ph);
+        continue;
+      }
+      try {
+        const dataUrl = await compressDataUrl(ph.dataUrl);
+        if (dataUrl !== ph.dataUrl) {
+          nextPhotos.push({ ...ph, dataUrl });
+          changed = true;
+        } else nextPhotos.push(ph);
+      } catch {
+        nextPhotos.push(ph);
+      }
+    }
+    productPhotos = nextPhotos;
+  }
+  const packed = productPhotos?.length ? packProductPhotos(productPhotos as import("@/lib/schema/data").ProductPhotoItem[]) : {};
+  const cover = packed.image ?? image ?? productCoverImage({ image, productPhotos });
+  if (!changed) return { product, changed: false };
+  return { product: { ...product, ...packed, image: cover, productPhotos: packed.productPhotos ?? productPhotos, updatedAt: now }, changed: true };
+}
+
+export async function shrinkOversizedProductImages<T extends { products: ShrinkProduct[] }>(data: T, now: string): Promise<T | null> {
+  let any = false;
+  const products = [];
+  for (const product of data.products) {
+    const { product: next, changed } = await shrinkPhotoList(product, now);
+    products.push(next);
+    if (changed) any = true;
+  }
+  return any ? { ...data, products } : null;
 }

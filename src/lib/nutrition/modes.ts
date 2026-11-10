@@ -20,8 +20,11 @@ export interface ModeConfig {
   surplusKcal: { steady: number; fast: number };
   defaultMealsPerDay: 3 | 4 | 5;
   preferTags: string[];
+  avoidTags: string[];
   weights: ScoreWeights;
   adjustRange: [number, number];
+  /** 每周增重 kg 的合理区间 [偏慢, 偏快]。 */
+  gainWeeklyRate: [number, number];
 }
 
 export const MODE_CONFIG: Record<Mode, ModeConfig> = {
@@ -29,14 +32,16 @@ export const MODE_CONFIG: Record<Mode, ModeConfig> = {
     label: "增重模式",
     short: "增重",
     suitable: "BMI 偏低、想长肉或增肌的人",
-    description: "每天比消耗多吃 300–500 千卡，高蛋白、多餐次，优先热量密度高的菜品，按体重趋势自动调整。",
+    description: "盈余热量 + 高蛋白 + 热量密度高的菜；默认少纤维，避免过早饱腹。体重趋势会分档微调热量。",
     proteinPerKg: 1.8,
     fatRatio: 0.28,
     surplusKcal: { steady: 300, fast: 500 },
     defaultMealsPerDay: 4,
     preferTags: ["增重友好"],
-    weights: { macro: 1, variety: 0.6, expiry: 0.8, density: 0.6, tags: 0.4, foodGroup: 0.15, diversity: 0.1 },
+    avoidTags: ["高纤维"],
+    weights: { macro: 1, variety: 0.55, expiry: 0.8, density: 0.9, tags: 0.45, foodGroup: 0.1, diversity: 0.08 },
     adjustRange: [-300, 600],
+    gainWeeklyRate: [0.15, 0.45],
   },
   maintain: {
     label: "健康保持模式",
@@ -48,8 +53,10 @@ export const MODE_CONFIG: Record<Mode, ModeConfig> = {
     surplusKcal: { steady: 0, fast: 0 },
     defaultMealsPerDay: 3,
     preferTags: ["清淡", "高纤维"],
+    avoidTags: [],
     weights: { macro: 1, variety: 0.6, expiry: 0.8, density: 0, tags: 0.3, foodGroup: 0.8, diversity: 0.3 },
     adjustRange: [-300, 300],
+    gainWeeklyRate: [0, 0],
   },
 };
 

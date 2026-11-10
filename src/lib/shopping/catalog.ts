@@ -1,3 +1,4 @@
+import { applyProductImageChange } from "@/lib/product-image";
 import type { Product } from "@/lib/schema/data";
 
 export function normalizeProductName(name: string) {
@@ -35,12 +36,14 @@ export function sortCatalog(products: Product[]): Product[] {
 export function reuseProduct(products: Product[], incoming: Omit<Product, "updatedAt">): Omit<Product, "updatedAt"> {
   const existing = products.find((p) => p.id === incoming.id) ?? findProductByName(products, incoming.name);
   if (!existing) return incoming;
-  return {
+  const merged = {
     ...existing,
     ...incoming,
     id: existing.id,
     lastBoughtAt: existing.lastBoughtAt,
     boughtCount: existing.boughtCount,
     image: incoming.image ?? existing.image,
+    productPhotos: incoming.productPhotos?.length ? incoming.productPhotos : existing.productPhotos,
   };
+  return applyProductImageChange(existing, merged);
 }

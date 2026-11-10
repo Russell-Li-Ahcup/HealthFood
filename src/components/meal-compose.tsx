@@ -8,6 +8,7 @@ import { fmt, useIngredientMap, useProductMap } from "@/lib/hooks";
 import { stockQtyText } from "@/lib/inventory/label";
 import { itemsNutrients } from "@/lib/nutrition/recipe";
 import { CATEGORY_LABEL, type Ingredient, type MealEntry, type Product, type RecipeItem } from "@/lib/schema/data";
+import { formatPackSize, packPurchaseLabel } from "@/lib/product-pack";
 import { searchProducts } from "@/lib/shopping/catalog";
 import { useDataStore } from "@/lib/store/data-store";
 
@@ -101,7 +102,7 @@ export function MealCompose({
   };
 
   const items: RecipeItem[] = lines.map(({ productId, ingredientId, grams }) => ({ productId, ingredientId, grams }));
-  const nutrients = itemsNutrients(items, ing);
+  const nutrients = itemsNutrients(items, ing, productMap);
   const roles = lines.map((l) => serveStyle(l.productId ? productMap.get(l.productId) : undefined, ing.get(l.ingredientId)).role);
   const hints = pairingHints(roles, entry.mealType);
   const autoName = lines
@@ -180,7 +181,15 @@ export function MealCompose({
                   {p.name}
                   <span className="ml-2 text-[11px] text-brand-600">商品</span>
                 </span>
-                <span className="text-xs text-gray-400">{p.packG ? `${p.packG} g/包` : ""}</span>
+                <span className="text-xs text-gray-400">
+                  {p.buyMode === "count" && p.countUnit
+                    ? `按${p.countUnit}买`
+                    : p.piecesPerPack && p.countUnit
+                      ? `${p.piecesPerPack}${p.countUnit}/${packPurchaseLabel(p)}`
+                      : p.packG
+                        ? `${formatPackSize(p.packG, p.packUnit ?? "g")}/${packPurchaseLabel(p)}`
+                        : ""}
+                </span>
               </button>
             </li>
           ))}

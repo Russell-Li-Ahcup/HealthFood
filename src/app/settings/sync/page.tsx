@@ -15,7 +15,8 @@ import {
   type SyncProvider,
 } from "@/lib/storage/local";
 import { useDataStore } from "@/lib/store/data-store";
-import { loadLastSyncSuccess, syncNow, waitForSyncIdle } from "@/lib/sync";
+import { formatImageBytes } from "@/lib/image";
+import { loadLastSyncSuccess, pendingProductImages, syncNow, waitForSyncIdle } from "@/lib/sync";
 import { testSyncConnection } from "@/lib/sync/connection";
 
 const PRESETS = [
@@ -26,6 +27,8 @@ const PRESETS = [
 export default function SyncSettingsPage() {
   const status = useDataStore((s) => s.syncStatus);
   const message = useDataStore((s) => s.syncMessage);
+  const data = useDataStore((s) => s.data);
+  const pending = pendingProductImages(data);
   const [loaded, setLoaded] = useState(false);
   const [existing, setExisting] = useState<SyncConfig | null>(null);
   const [provider, setProvider] = useState<SyncProvider>("webdav");
@@ -37,6 +40,8 @@ export default function SyncSettingsPage() {
   const [remotePath, setRemotePath] = useState(DEFAULT_REMOTE_PATH);
   const [interval, setIntervalMin] = useState<number | undefined>(10);
   const [syncOnSave, setSyncOnSave] = useState(true);
+  const [syncProductImages, setSyncProductImages] = useState(false);
+  const [syncImagesOnSave, setSyncImagesOnSave] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [last, setLast] = useState<string | null>(null);
@@ -57,6 +62,8 @@ export default function SyncSettingsPage() {
         const o = getSyncOptions(c);
         setIntervalMin(o.intervalMinutes);
         setSyncOnSave(o.syncOnSave);
+        setSyncProductImages(o.syncProductImages);
+        setSyncImagesOnSave(o.syncImagesOnSave);
       }
       setLoaded(true);
     });
@@ -64,7 +71,7 @@ export default function SyncSettingsPage() {
   }, [status]);
 
   const build = (): SyncConfig => {
-    const options = { intervalMinutes: interval ?? 10, syncOnSave };
+    const options = { intervalMinutes: interval ?? 10, syncOnSave, syncProductImages, syncImagesOnSave };
     if (provider === "webdav") {
       const c = buildWebDavSyncConfig(endpoint, username, password, remotePath || DEFAULT_REMOTE_PATH);
       return { ...c, webdav: { ...c.webdav!, useProxy }, options };
@@ -126,10 +133,23 @@ export default function SyncSettingsPage() {
                 {status === "error" ? <span className="text-red-600">{message}</span> : message || (last ? `上次成功同步：${new Date(last).toLocaleString("zh-CN")}` : "尚未同步")}
               </div>
             </div>
-            <div className="flex gap-2">
-              <Button variant="secondary" disabled={busy || status === "syncing"} onClick={() => run(syncNow)}>
-                <CloudUpload size={16} /> 立即同步
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" disabled={busy || status === "syncing"} onClick={() => run(() => syncNow())}>
+                <CloudUpload size={16} /> 同步文字数据
               </Button>
+              {syncProductImages && pending.count > 0 && (
+                <Button
+                  disabled={busy || status === "syncing"}
+                  onClick={() =>
+                    run(async () => {
+                      await syncNow({ includeImages: true });
+                      setFeedback({ ok: true, text: `已上传 ${pending.count} 张商品图（约 ${formatImageBytes(pending.bytes)}）` });
+                    })
+                  }
+                >
+                  <CloudUpload size={16} /> 上传待同步图片（{pending.count}）
+                </Button>
+              )}
               <Button variant="danger" disabled={busy} onClick={disconnect}>
                 <Unplug size={16} /> 断开
               </Button>
@@ -196,10 +216,39 @@ export default function SyncSettingsPage() {
           <Field label="自动同步间隔（分钟）" hint="0 = 关闭定时同步">
             <NumberInput value={interval} onChange={setIntervalMin} min={0} />
           </Field>
-          <label className="flex items-center gap-2 self-end pb-2 text-sm">
+          <label className="flex items-center gap-2 self-end pb-2 text-sm sm:col-span-3">
             <input type="checkbox" checked={syncOnSave} onChange={(e) => setSyncOnSave(e.target.checked)} />
-            修改后 2 秒自动同步
+            修改后 2 秒自动同步（默认不带商品图，体积小）
           </label>
+        </div>
+        <div className="mt-3 space-y-2 rounded-xl bg-gray-50 p-3 text-sm">
+          <label className="flex items-start gap-2">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={syncProductImages}
+              onChange={(e) => {
+                setSyncProductImages(e.target.checked);
+                if (!e.target.checked) setSyncImagesOnSave(false);
+              }}
+            />
+            <span>
+              <span className="font-medium">允许同步商品包装图</span>
+              <span className="mt-0.5 block text-xs text-gray-500">不勾选时，云盘只同步清单和菜单等文字数据；本机仍保存清晰照片。</span>
+            </span>
+          </label>
+          {syncProductImages && (
+            <label className="flex items-start gap-2 pl-6">
+              <input type="checkbox" className="mt-1" checked={syncImagesOnSave} onChange={(e) => setSyncImagesOnSave(e.target.checked)} />
+              <span>
+                <span className="font-medium">自动同步时也上传图片</span>
+                <span className="mt-0.5 block text-xs text-amber-700">
+                  默认关闭。换图后请用上方「上传待同步图片」，避免突然推大包。
+                  {pending.count > 0 && ` 当前 ${pending.count} 张待上传，约 ${formatImageBytes(pending.bytes)}。`}
+                </span>
+              </span>
+            </label>
+          )}
         </div>
         {feedback && <p className={`mt-3 rounded-xl px-3 py-2 text-sm ${feedback.ok ? "bg-brand-50 text-brand-700" : "bg-red-50 text-red-600"}`}>{feedback.text}</p>}
         <div className="mt-4 flex justify-end gap-2">

@@ -3,7 +3,7 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ModeCards } from "@/components/mode-switch";
 import { DietExclusionEditor, ShoppingScheduleEditor, StorageSpaceEditor } from "@/components/settings-editors";
 import { Button, Card, cn, Field, Input, NumberInput, Segmented } from "@/components/ui";
@@ -12,30 +12,91 @@ import { todayKey } from "@/lib/dates";
 import { fmt } from "@/lib/hooks";
 import { defaultMealSplit, MODE_CONFIG } from "@/lib/nutrition/modes";
 import { ACTIVITY_LEVELS, computeTargets } from "@/lib/nutrition/targets";
-import type { Mode, Profile, Settings } from "@/lib/schema/data";
+import type { Mode, OnboardingDraft, Profile, Settings } from "@/lib/schema/data";
 import { useDataStore } from "@/lib/store/data-store";
 
 const STEPS = ["选择模式", "基础信息", "活动水平", "饮食与采购"];
 
 export default function OnboardingPage() {
   const router = useRouter();
+  const loaded = useDataStore((s) => s.loaded);
   const p = useDataStore((s) => s.data.profile);
   const settings = useDataStore((s) => s.data.settings);
   const ingredients = useDataStore((s) => s.data.ingredients);
   const [step, setStep] = useState(0);
-  const [mode, setMode] = useState<Mode | undefined>(p?.mode);
-  const [gender, setGender] = useState<Profile["gender"]>(p?.gender ?? "male");
-  const [birthDate, setBirthDate] = useState(p?.birthDate ?? "1998-01-01");
-  const [heightCm, setHeight] = useState<number | undefined>(p?.heightCm);
-  const [weightKg, setWeight] = useState<number | undefined>(p?.weightKg);
-  const [targetWeightKg, setTargetWeight] = useState<number | undefined>(p?.targetWeightKg);
-  const [gainPace, setGainPace] = useState<Profile["gainPace"]>(p?.gainPace ?? "steady");
-  const [activityLevel, setActivity] = useState(p?.activityLevel ?? 2);
-  const [dietTags, setDietTags] = useState<string[]>(settings.dietTags);
+  const [mode, setMode] = useState<Mode | undefined>(undefined);
+  const [gender, setGender] = useState<Profile["gender"]>("male");
+  const [birthDate, setBirthDate] = useState("1998-01-01");
+  const [heightCm, setHeight] = useState<number | undefined>();
+  const [weightKg, setWeight] = useState<number | undefined>();
+  const [targetWeightKg, setTargetWeight] = useState<number | undefined>();
+  const [gainPace, setGainPace] = useState<Profile["gainPace"]>("steady");
+  const [activityLevel, setActivity] = useState(2);
+  const [dietTags, setDietTags] = useState<string[]>([]);
   const [shopping, setShopping] = useState<Settings["shopping"]>(settings.shopping);
   const [storageSpace, setStorageSpace] = useState<Settings["storageSpace"]>(settings.storageSpace);
   const [mealsPerDay, setMeals] = useState<3 | 4 | 5 | undefined>(undefined);
   const [busy, setBusy] = useState(false);
+  const hydrated = useRef(false);
+  const skipNextSave = useRef(false);
+
+  useEffect(() => {
+    if (!loaded || hydrated.current) return;
+    hydrated.current = true;
+    const draft = settings.onboardingDraft;
+    const fromProfile = p && !settings.onboarded;
+    if (draft) {
+      setStep(draft.step);
+      if (draft.mode !== undefined) setMode(draft.mode);
+      if (draft.gender) setGender(draft.gender);
+      if (draft.birthDate) setBirthDate(draft.birthDate);
+      if (draft.heightCm !== undefined) setHeight(draft.heightCm);
+      if (draft.weightKg !== undefined) setWeight(draft.weightKg);
+      if (draft.targetWeightKg !== undefined) setTargetWeight(draft.targetWeightKg);
+      if (draft.gainPace) setGainPace(draft.gainPace);
+      if (draft.activityLevel !== undefined) setActivity(draft.activityLevel);
+      if (draft.mealsPerDay !== undefined) setMeals(draft.mealsPerDay);
+      if (draft.dietTags) setDietTags(draft.dietTags);
+      if (draft.shopping) setShopping(draft.shopping);
+      if (draft.storageSpace) setStorageSpace(draft.storageSpace);
+    } else if (fromProfile) {
+      setMode(p.mode);
+      setGender(p.gender);
+      setBirthDate(p.birthDate);
+      setHeight(p.heightCm);
+      setWeight(p.weightKg);
+      setTargetWeight(p.targetWeightKg);
+      setGainPace(p.gainPace);
+      setActivity(p.activityLevel);
+    } else {
+      setDietTags(settings.dietTags);
+      setShopping(settings.shopping);
+      setStorageSpace(settings.storageSpace);
+    }
+  }, [loaded, p, settings]);
+
+  useEffect(() => {
+    if (!loaded || !hydrated.current || skipNextSave.current) return;
+    const draft: OnboardingDraft = {
+      step,
+      mode,
+      gender,
+      birthDate,
+      heightCm,
+      weightKg,
+      targetWeightKg,
+      gainPace,
+      activityLevel,
+      mealsPerDay,
+      dietTags,
+      shopping,
+      storageSpace,
+    };
+    const timer = setTimeout(() => {
+      void useDataStore.getState().setSettings({ onboardingDraft: draft });
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [loaded, step, mode, gender, birthDate, heightCm, weightKg, targetWeightKg, gainPace, activityLevel, mealsPerDay, dietTags, shopping, storageSpace]);
 
   const meals = mealsPerDay ?? (mode ? MODE_CONFIG[mode].defaultMealsPerDay : 3);
   const draft: Profile | null = useMemo(
@@ -67,10 +128,21 @@ export default function OnboardingPage() {
     setBusy(true);
     try {
       const store = useDataStore.getState();
+      skipNextSave.current = true;
       await store.update((d, now) => ({
         ...d,
         profile: { ...draft, updatedAt: now },
-        settings: { ...d.settings, dietTags, shopping, storageSpace, mealsPerDay: meals, mealSplit: defaultMealSplit(meals), onboarded: true, updatedAt: now },
+        settings: {
+          ...d.settings,
+          dietTags,
+          shopping,
+          storageSpace,
+          mealsPerDay: meals,
+          mealSplit: defaultMealSplit(meals),
+          onboarded: true,
+          onboardingDraft: undefined,
+          updatedAt: now,
+        },
       }));
       await store.upsert("weightLogs", { id: todayKey(), date: todayKey(), weightKg: draft.weightKg });
       await generatePlan();
@@ -85,6 +157,7 @@ export default function OnboardingPage() {
       <div>
         <h1 className="text-2xl font-bold">欢迎使用 HealthFood</h1>
         <p className="mt-1 text-sm text-gray-500">花一分钟填写信息，我们会按营养目标随机排出到下次采购前的菜，再由这些菜决定买多少。</p>
+        <p className="mt-1 text-xs text-gray-400">填写过程会自动保存到本浏览器，关闭后再打开可继续；请用同一个浏览器访问（勿混用 Cursor 内预览与 Chrome）。</p>
       </div>
       <div className="flex gap-2">
         {STEPS.map((s, i) => (

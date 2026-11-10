@@ -1,4 +1,7 @@
 import type { Category, Ingredient, Product, PurchaseUnit } from "@/lib/schema/data";
+import { packPurchaseLabel } from "@/lib/product-pack";
+import { productBuysByCount, productPieceWeightG, productWholePackOnly } from "@/lib/product-count";
+import { formatPackSize } from "@/lib/product-pack";
 
 export type ServeRole = "protein" | "veg" | "staple" | "drink" | "count" | "snack" | "other";
 export type ServeUnit = "g" | "ml" | "piece" | "pack";
@@ -30,9 +33,34 @@ export function serveStyle(product?: Product, ingredient?: Ingredient): ServeSty
   const cat = ingredient?.category;
   const purchaseUnit = ingredient?.purchaseUnit;
   const packG = product?.packG;
+  const pour = product?.packUnit === "ml" || isPourDrink(name, cat, purchaseUnit);
   const unitW = ingredient?.unitWeightG || 1;
 
-  if (isPourDrink(name, cat, purchaseUnit)) {
+  const pieceG = product ? productPieceWeightG(product, ingredient) : 0;
+  const pieceLabel = product?.countUnit;
+  if (product && pieceLabel && pieceG > 0 && (productBuysByCount(product) || product.piecesPerPack)) {
+    const perPack = product.piecesPerPack ?? 0;
+    const chips = productBuysByCount(product)
+      ? [1, 2, 3, 4, 5]
+      : [...new Set([1, 2, Math.min(4, perPack), perPack].filter((x) => x > 0 && x <= Math.max(perPack, 4)))];
+    const outer = packPurchaseLabel(product);
+    const role: ServeRole =
+      cat === "fruit" || cat === "grain" ? "snack" : cat === "egg" ? "count" : productBuysByCount(product) ? "snack" : "staple";
+    return {
+      unit: "piece",
+      unitLabel: pieceLabel,
+      role,
+      defaultAmount: 1,
+      chips,
+      hint: perPack
+        ? `按${pieceLabel}吃。一${outer} ${perPack} ${pieceLabel}，每${pieceLabel}约 ${Math.round(pieceG)} g`
+        : `按${pieceLabel}计，每${pieceLabel}约 ${Math.round(pieceG)} g`,
+      toGrams: (n) => Math.max(1, Math.round(n * pieceG)),
+      fromGrams: (g) => Math.max(1, Math.round(g / pieceG)),
+    };
+  }
+
+  if (pour) {
     const oil = cat === "oil";
     return {
       unit: "ml",
@@ -124,14 +152,27 @@ export function serveStyle(product?: Product, ingredient?: Ingredient): ServeSty
     };
   }
 
-  const chips = packG ? [...new Set([Math.round(packG / 2), packG, packG * 2].filter((x) => x >= 20))] : [20, 50, 100, 150];
+  const unit = product?.packUnit === "ml" ? "ml" : "g";
+  const wholePack = productWholePackOnly(product);
+  const inner = product?.packUnit === "ml" ? "瓶" : "包";
+  const chips = packG
+    ? wholePack
+      ? [packG]
+      : [...new Set([Math.round(packG / 2), packG, packG * 2].filter((x) => x >= 20))]
+    : [20, 50, 100, 150];
+  const packLabel = product?.packUnit === "ml" ? "一瓶" : "一包";
+  const packHint = packG ? `${packLabel} ${formatPackSize(packG, unit)}` : "";
   return {
     unit: "g",
     unitLabel: "g",
     role,
-    defaultAmount: packG ? Math.min(packG, role === "drink" ? packG : 100) : 50,
+    defaultAmount: packG ? (wholePack ? packG : Math.min(packG, role === "drink" ? packG : 100)) : 50,
     chips,
-    hint: packG ? `一包 ${packG} g，可以吃半包或整包` : "按克填写",
+    hint: packG
+      ? wholePack
+        ? `${packHint}，一次吃完一整${inner}`
+        : `${packHint}，可以吃半${inner}或整${inner}`
+      : "按克填写",
     toGrams: (n) => Math.max(1, Math.round(n)),
     fromGrams: (g) => g,
   };

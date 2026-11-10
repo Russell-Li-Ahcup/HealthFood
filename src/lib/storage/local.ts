@@ -12,6 +12,10 @@ export interface SyncOptions {
   intervalMinutes: number;
   startupDelaySeconds: number;
   syncOnSave: boolean;
+  /** 允许把商品包装图写进云盘 JSON（默认关，避免突然推大包）。 */
+  syncProductImages: boolean;
+  /** 为 true 时，自动同步会带上图片；否则仅手动「上传待同步图片」。 */
+  syncImagesOnSave: boolean;
   maxFileSizeMB: number;
 }
 
@@ -19,6 +23,8 @@ export const DEFAULT_SYNC_OPTIONS: SyncOptions = {
   intervalMinutes: 10,
   startupDelaySeconds: 1,
   syncOnSave: true,
+  syncProductImages: false,
+  syncImagesOnSave: false,
   maxFileSizeMB: 0,
 };
 

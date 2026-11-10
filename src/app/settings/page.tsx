@@ -4,8 +4,9 @@ import { Cloud, Download, Upload } from "lucide-react";
 import Link from "next/link";
 import { useRef, useState } from "react";
 import { DietExclusionEditor, ShoppingScheduleEditor, StorageSpaceEditor } from "@/components/settings-editors";
-import { Button, Card, PageTitle, Segmented } from "@/components/ui";
+import { Button, Card, Field, Input, PageTitle, Segmented } from "@/components/ui";
 import { replanCurrentWeek } from "@/lib/actions";
+import { defaultMealTimesFor, formatMealTimeLabel, mealTimeWindow } from "@/lib/nutrition/meal-times";
 import { defaultMealSplit, MEALS_FOR_COUNT, MODE_CONFIG } from "@/lib/nutrition/modes";
 import { MEAL_LABEL, type Settings } from "@/lib/schema/data";
 import { downloadBackup, importBackup } from "@/lib/storage/backup";
@@ -27,6 +28,7 @@ export default function SettingsPage() {
       mealsPerDay: s.mealsPerDay,
       mealSplit: Object.fromEntries(meals.map((m) => [m, (s.mealSplit[m] ?? 0) / (splitTotal || 1)])),
       mealSplitCustomized: s.mealSplitCustomized,
+      mealTimes: s.mealTimes,
       dietTags: s.dietTags,
       shopping: s.shopping,
       storageSpace: s.storageSpace,
@@ -47,7 +49,15 @@ export default function SettingsPage() {
       <Card title="餐次与热量分配">
         <Segmented
           value={s.mealsPerDay}
-          onChange={(n) => setS({ ...s, mealsPerDay: n, mealSplit: defaultMealSplit(n), mealSplitCustomized: n !== MODE_CONFIG[mode].defaultMealsPerDay })}
+          onChange={(n) =>
+            setS({
+              ...s,
+              mealsPerDay: n,
+              mealSplit: defaultMealSplit(n),
+              mealTimes: { ...defaultMealTimesFor(n), ...s.mealTimes },
+              mealSplitCustomized: n !== MODE_CONFIG[mode].defaultMealsPerDay,
+            })
+          }
           options={[
             { value: 3, label: "3 餐" },
             { value: 4, label: "4 餐" },
@@ -57,9 +67,41 @@ export default function SettingsPage() {
         <div className="mt-4 space-y-3">
           {meals.map((m) => {
             const pct = Math.round(((s.mealSplit[m] ?? 0) / (splitTotal || 1)) * 100);
+            const times = mealTimeWindow(m, s);
             return (
-              <div key={m} className="flex items-center gap-3">
-                <span className="w-14 text-sm">{MEAL_LABEL[m]}</span>
+              <div key={m} className="space-y-2 rounded-xl bg-gray-50 p-3 ring-1 ring-gray-100">
+                <div className="flex items-center gap-3">
+                  <span className="w-14 text-sm font-medium">{MEAL_LABEL[m]}</span>
+                  <span className="text-xs text-gray-400">{formatMealTimeLabel(m, s)}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pl-0 sm:pl-14">
+                  <Field label="开始" className="!mb-0 min-w-[6.5rem]">
+                    <Input
+                      type="time"
+                      value={times.start}
+                      onChange={(e) =>
+                        setS({
+                          ...s,
+                          mealTimes: { ...defaultMealTimesFor(s.mealsPerDay), ...s.mealTimes, [m]: { ...times, start: e.target.value } },
+                        })
+                      }
+                    />
+                  </Field>
+                  <Field label="结束" className="!mb-0 min-w-[6.5rem]">
+                    <Input
+                      type="time"
+                      value={times.end}
+                      onChange={(e) =>
+                        setS({
+                          ...s,
+                          mealTimes: { ...defaultMealTimesFor(s.mealsPerDay), ...s.mealTimes, [m]: { ...times, end: e.target.value } },
+                        })
+                      }
+                    />
+                  </Field>
+                </div>
+                <div className="flex items-center gap-3">
+                <span className="hidden w-14 sm:block" />
                 <input
                   type="range"
                   min={5}
@@ -69,9 +111,11 @@ export default function SettingsPage() {
                   className="flex-1 accent-[var(--brand-600)]"
                 />
                 <span className="w-12 text-right text-sm text-gray-600">{pct}%</span>
+                </div>
               </div>
             );
           })}
+          <p className="text-xs text-gray-400">上面时段会显示在「饮食计划」和首页每一餐旁，方便你对几点吃有数。</p>
           <p className="text-xs text-gray-400">保存时会自动归一化为 100%。{MODE_CONFIG[mode].label}默认 {MODE_CONFIG[mode].defaultMealsPerDay} 餐。</p>
           <button className="text-xs text-brand-600 hover:underline" onClick={() => setS({ ...s, mealSplit: defaultMealSplit(s.mealsPerDay), mealSplitCustomized: false })}>
             恢复默认比例

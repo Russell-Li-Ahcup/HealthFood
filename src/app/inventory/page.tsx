@@ -9,10 +9,13 @@ import { usableDays } from "@/lib/planner/generate";
 import { saveInventoryLot } from "@/lib/actions";
 import { addDaysKey, diffDays, formatDay, todayKey, weekStartOf } from "@/lib/dates";
 import { serveStyle } from "@/lib/food/serve";
+import { productWholePackOnly } from "@/lib/product-count";
+import { formatPackSize, packPurchaseLabel, productPackUnit } from "@/lib/product-pack";
 import { fmtGrams, useIngredientMap, useProductMap } from "@/lib/hooks";
 import { daysLeft, EXPIRY_STYLE, expiryLevel } from "@/lib/inventory/expiry";
 import { stockName, stockQtyText } from "@/lib/inventory/label";
 import { generateId, STORAGE_LABEL, type InventoryItem, type Product, type StorageType } from "@/lib/schema/data";
+import { ProductPhotoPreview } from "@/components/product-photo-preview";
 import { searchProducts } from "@/lib/shopping/catalog";
 import { useDataStore } from "@/lib/store/data-store";
 
@@ -75,9 +78,7 @@ export default function InventoryPage() {
                 const level = expiryLevel(item.expiresAt, today);
                 return (
                   <li key={item.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
-                    {product?.image ? (
-                      <img src={product.image} alt="" className="h-12 w-12 rounded-xl object-cover bg-gray-100" />
-                    ) : null}
+                    {product ? <ProductPhotoPreview product={product} name={product.name} size="sm" /> : null}
                     <div className="min-w-32 flex-1">
                       <div className="flex items-center gap-2 font-medium">
                         {stockName(item, products, ing)}
@@ -174,7 +175,7 @@ function InventoryEditor({ item, onClose }: { item: InventoryItem | null; onClos
     setQuery(p.name);
     setIngredientId(p.ingredientId ?? "");
     const next = serveStyle(p, p.ingredientId ? ing.get(p.ingredientId) : undefined);
-    setAmount(next.defaultAmount);
+    setAmount(productWholePackOnly(p) && p.packG ? next.fromGrams(p.packG) : next.defaultAmount);
     setStorage(p.ingredientId ? (ing.get(p.ingredientId)?.storage ?? "fridge") : "fridge");
     setExpiresAt("");
   };
@@ -188,8 +189,16 @@ function InventoryEditor({ item, onClose }: { item: InventoryItem | null; onClos
         id: product?.id ?? generateId(),
         name: label,
         image: product?.image,
+        productPhotos: product?.productPhotos,
         ingredientId: ingredientId || product?.ingredientId,
         packG: product?.packG,
+        packUnit: product?.packUnit,
+        packPurchaseUnit: product?.packPurchaseUnit,
+        buyMode: product?.buyMode,
+        countUnit: product?.countUnit,
+        countWeightG: product?.countWeightG,
+        piecesPerPack: product?.piecesPerPack,
+        portionStyle: product?.portionStyle,
         price: product?.price,
         store: product?.store,
         repeat: product?.repeat ?? true,
@@ -218,7 +227,7 @@ function InventoryEditor({ item, onClose }: { item: InventoryItem | null; onClos
               {hits.map((p) => (
                 <li key={p.id}>
                   <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-gray-50" onClick={() => pick(p)}>
-                    {p.image ? <img src={p.image} alt="" className="h-8 w-8 rounded-lg object-cover" /> : null}
+                    <ProductPhotoPreview product={p} name={p.name} size="sm" />
                     {p.name}
                   </button>
                 </li>
@@ -243,8 +252,36 @@ function InventoryEditor({ item, onClose }: { item: InventoryItem | null; onClos
             ))}
           </Select>
         </Field>
-        <Field label={`还剩多少（${style.unitLabel}）`} hint={style.hint}>
-          <NumberInput value={amount} onChange={setAmount} />
+        <Field label={`还剩多少（${style.unitLabel}）`} hint={style.hint} className="sm:col-span-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {style.chips.map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                onClick={() => setAmount(chip)}
+                className={cn(
+                  "rounded-full px-2.5 py-1 text-xs ring-1",
+                  amount === chip ? "bg-brand-600 text-white ring-brand-600" : "bg-white text-gray-600 ring-gray-200",
+                )}
+              >
+                {chip} {style.unitLabel}
+              </button>
+            ))}
+            {product?.packG && style.unit === "g" && (
+              <button
+                type="button"
+                onClick={() => setAmount(style.fromGrams(product.packG!))}
+                className={cn(
+                  "rounded-full px-2.5 py-1 text-xs font-medium ring-1",
+                  amount === style.fromGrams(product.packG) ? "bg-brand-600 text-white ring-brand-600" : "bg-brand-50 text-brand-800 ring-brand-200",
+                )}
+              >
+                整{packPurchaseLabel(product)}
+                {product.packG ? ` · ${formatPackSize(product.packG, productPackUnit(product, ingredient))}` : ""}
+              </button>
+            )}
+          </div>
+          <NumberInput value={amount} onChange={setAmount} className="mt-2" />
         </Field>
         <Field label="存放方式">
           <Select

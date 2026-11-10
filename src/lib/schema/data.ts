@@ -19,7 +19,11 @@ export const CATEGORY_LABEL: Record<Category, string> = {
   fruit: "水果", grain: "主食谷薯", bean: "大豆制品", nut: "坚果", oil: "油脂", condiment: "调味", other: "其他",
 };
 
-export const PURCHASE_UNITS = ["g", "个", "盒", "把", "袋", "瓶", "根", "包"] as const;
+export const PURCHASE_UNITS = ["g", "个", "盒", "把", "袋", "瓶", "根", "包", "片"] as const;
+export const PRODUCT_COUNT_UNITS = ["个", "根", "片", "把"] as const;
+export const PRODUCT_PORTION_STYLES = ["portionable", "whole_pack"] as const;
+export type ProductPortionStyle = (typeof PRODUCT_PORTION_STYLES)[number];
+export type ProductCountUnit = (typeof PRODUCT_COUNT_UNITS)[number];
 export type PurchaseUnit = (typeof PURCHASE_UNITS)[number];
 
 export const STORAGE_TYPES = ["room", "fridge", "freezer"] as const;
@@ -140,17 +144,50 @@ export function isUserPlannedMeal(entry: MealEntry, recipe?: Recipe | null): boo
   return false;
 }
 
+export const PRODUCT_PHOTO_ROLES = ["nutrition", "brand", "other"] as const;
+export type ProductPhotoRole = (typeof PRODUCT_PHOTO_ROLES)[number];
+export const PRODUCT_PHOTO_LABEL: Record<ProductPhotoRole, string> = {
+  nutrition: "营养成分表",
+  brand: "品牌 / 包装",
+  other: "其他",
+};
+
+export const ProductPhotoItemSchema = z.object({
+  role: z.enum(PRODUCT_PHOTO_ROLES),
+  dataUrl: z.string(),
+});
+export type ProductPhotoItem = z.infer<typeof ProductPhotoItemSchema>;
+
 export const ProductSchema = z.object({
   id: z.string(),
   updatedAt: iso,
   /** 超市里看到的完整名称，例如「Lidl Spare Ribs」。 */
   name: z.string(),
-  /** 包装照片（压到约 18KB 的 JPEG data URL）。 */
+  /** 列表缩略图（一般为营养表或品牌图之一）。 */
   image: z.string().optional(),
+  /** 多张包装图：营养表、品牌等。 */
+  productPhotos: z.array(ProductPhotoItemSchema).max(8).optional(),
+  /** 换图递增；大于 imageSyncedRev 表示有未上传云端的图。 */
+  imageRev: z.number().int().min(0).default(0),
+  imageSyncedRev: z.number().int().min(0).optional(),
   /** 可选：对应食材库，方便入库和对照饮食方案。 */
   ingredientId: z.string().optional(),
-  /** 一整包的重量，不能拆开买。 */
+  /** 一整包/瓶的规格（固体 g，液体 ml；内部采购量仍按该数值 × 包数）。 */
   packG: z.number().positive().optional(),
+  /** 包装规格单位，默认 g；牛奶/饮料用 ml。 */
+  packUnit: z.enum(["g", "ml"]).optional(),
+  /** 采购计数单位展示，如 瓶、盒、袋、包。 */
+  packPurchaseUnit: z.enum(["瓶", "盒", "袋", "包", "件"]).optional(),
+  /** 按包装买（默认）或按根/个/片数买。 */
+  buyMode: z.enum(["pack", "count"]).optional(),
+  /** 个数单位：香蕉用根，吐司用片；buyMode=count 时为采购单位。 */
+  countUnit: z.enum(PRODUCT_COUNT_UNITS).optional(),
+  /** 每一个 countUnit 约多少 g（入库、配餐换算）。 */
+  countWeightG: z.number().positive().optional(),
+  /** 一包里有几个 countUnit，如 10 片黄油面包。 */
+  piecesPerPack: z.number().int().positive().optional(),
+  /** 开包后能否分几次吃；whole_pack 表示一顿吃完一整包/瓶。 */
+  portionStyle: z.enum(PRODUCT_PORTION_STYLES).optional(),
   price: z.number().optional(),
   store: z.string().optional(),
   /** 好吃就勾上，下次采购自动还用这件。 */
@@ -158,6 +195,8 @@ export const ProductSchema = z.object({
   /** 最近一次实际买到的日期，用来在档案里翻出来。 */
   lastBoughtAt: z.string().optional(),
   boughtCount: z.number().int().min(0).default(0),
+  /** 包装背面营养成分表（每 100g），优先于关联食材库。 */
+  per100g: NutrientsSchema.optional(),
 });
 export type Product = z.infer<typeof ProductSchema>;
 
@@ -228,6 +267,8 @@ export const ProfileSchema = z.object({
   activityLevel: z.number().int().min(1).max(5),
   mode: ModeSchema,
   gainPace: z.enum(["steady", "fast"]).default("steady"),
+  /** 增重时默认 low：排餐优先热量密度、少吃高纤维菜。 */
+  fiberStyle: z.enum(["low", "standard"]).optional(),
   targetWeightKg: z.number().optional(),
   baselineWeightKg: z.number().optional(),
   calorieAdjustKcal: z.number().default(0),
@@ -239,11 +280,55 @@ export const ProfileSchema = z.object({
 });
 export type Profile = z.infer<typeof ProfileSchema>;
 
+/** 引导未完成时自动保存的草稿，存在 settings 里以便刷新后继续。 */
+export const OnboardingDraftSchema = z.object({
+  step: z.number().int().min(0).max(3),
+  mode: z.enum(["gain", "maintain"]).optional(),
+  gender: z.enum(["male", "female"]).optional(),
+  birthDate: z.string().optional(),
+  heightCm: z.number().optional(),
+  weightKg: z.number().optional(),
+  targetWeightKg: z.number().optional(),
+  gainPace: z.enum(["steady", "fast"]).optional(),
+  activityLevel: z.number().int().min(1).max(5).optional(),
+  mealsPerDay: z.union([z.literal(3), z.literal(4), z.literal(5)]).optional(),
+  dietTags: z.array(z.string()).optional(),
+  shopping: z
+    .object({
+      mode: z.enum(["fixed", "random", "manual"]),
+      fixedWeekdays: z.array(z.number().int().min(1).max(7)),
+      randomTimesPerWeek: z.union([z.literal(1), z.literal(2)]),
+      seed: z.number(),
+      manualDates: z.array(z.string()),
+    })
+    .optional(),
+  storageSpace: z
+    .object({
+      fridge: z.number().int().min(0).max(20),
+      crisper: z.number().int().min(0).max(20),
+      door: z.number().int().min(0).max(20),
+      freezer: z.number().int().min(0).max(20),
+      room: z.number().int().min(0).max(20),
+    })
+    .optional(),
+});
+export type OnboardingDraft = z.infer<typeof OnboardingDraftSchema>;
+
 export const SettingsSchema = z.object({
   updatedAt: iso,
   mealsPerDay: z.union([z.literal(3), z.literal(4), z.literal(5)]).default(3),
   mealSplit: z.record(z.string(), z.number()).default({ breakfast: 0.3, lunch: 0.4, dinner: 0.3 }),
   mealSplitCustomized: z.boolean().default(false),
+  /** 各餐建议时段（HH:mm），用于计划页展示。 */
+  mealTimes: z
+    .record(
+      z.enum(MEAL_TYPES),
+      z.object({
+        start: z.string().regex(/^\d{2}:\d{2}$/),
+        end: z.string().regex(/^\d{2}:\d{2}$/),
+      }),
+    )
+    .optional(),
   dietTags: z.array(z.string()).default([]),
   shopping: z
     .object({
@@ -252,8 +337,10 @@ export const SettingsSchema = z.object({
       randomTimesPerWeek: z.union([z.literal(1), z.literal(2)]).default(1),
       seed: z.number().default(1),
       manualDates: z.array(z.string()).default([]),
+      /** 用户删掉的本趟采购日，不再自动生成清单。 */
+      skippedTripDates: z.array(z.string()).default([]),
     })
-    .default({ mode: "fixed", fixedWeekdays: [6], randomTimesPerWeek: 1, seed: 1, manualDates: [] }),
+    .default({ mode: "fixed", fixedWeekdays: [6], randomTimesPerWeek: 1, seed: 1, manualDates: [], skippedTripDates: [] }),
   /** 各储物位置大概还能放几份，由用户目测，不求精确。 */
   storageSpace: z
     .object({
@@ -266,6 +353,7 @@ export const SettingsSchema = z.object({
     .default(DEFAULT_STORAGE_SPACE),
   weekSeeds: z.record(z.string(), z.number()).default({}),
   onboarded: z.boolean().default(false),
+  onboardingDraft: OnboardingDraftSchema.optional(),
 });
 export type Settings = z.infer<typeof SettingsSchema>;
 
@@ -341,7 +429,18 @@ export function parseData(raw: unknown): HealthData {
 export function migrateData(raw: unknown): unknown {
   if (!raw || typeof raw !== "object") throw new Error("数据格式无效");
   const data = raw as { version?: number };
-  if (data.version === 1) return data;
+  if (data.version === 1) {
+    const d = data as { products?: { image?: string; productPhotos?: ProductPhotoItem[] }[] };
+    if (Array.isArray(d.products)) {
+      return {
+        ...data,
+        products: d.products.map((p) =>
+          p.productPhotos?.length || !p.image ? p : { ...p, productPhotos: [{ role: "other" as const, dataUrl: p.image }] },
+        ),
+      };
+    }
+    return data;
+  }
   throw new Error(`不支持的数据版本：${String(data.version)}`);
 }
 

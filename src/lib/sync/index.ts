@@ -6,6 +6,8 @@ import { markDataClean, saveData } from "@/lib/storage/repository";
 import { assertDeviceStorageWritable, writeDeviceStorage } from "@/lib/storage/transfer-guard";
 import { flushPersist, useDataStore } from "@/lib/store/data-store";
 import { isEtagConflict } from "./errors";
+import { markProductImagesSynced, pendingProductImages, prepareDataForPush, shouldIncludeImagesInPush } from "./images";
+export { pendingProductImages } from "./images";
 import { formatMergeMessage, mergeData, type MergeStats } from "./merge";
 import { s3Adapter } from "./s3";
 import type { RemoteFile } from "./types";
@@ -21,6 +23,7 @@ export async function loadLastSyncSuccess(): Promise<string | null> {
 
 let inFlight: Promise<void> | null = null;
 let applyingRemote = false;
+let pushIncludeImages: boolean | undefined;
 
 function adapterFor(config: SyncConfig) {
   if (config.provider === "webdav") return webdavAdapter;
@@ -48,10 +51,13 @@ async function runSync(): Promise<void> {
       let merged = local;
       let stats: MergeStats | undefined;
       if (remote) ({ data: merged, stats } = mergeData(local, remote.data));
+      const options = getSyncOptions(config);
+      const includeImages = shouldIncludeImagesInPush(options.syncProductImages, options.syncImagesOnSave, pushIncludeImages);
+      const toPush = prepareDataForPush(merged, includeImages);
       let etag: string | undefined;
       try {
         assertDeviceStorageWritable();
-        etag = await adapter.push(config, merged, remote ? (remote.etag ?? "") : undefined);
+        etag = await adapter.push(config, toPush, remote ? (remote.etag ?? "") : undefined);
       } catch (error) {
         if (attempt === 0 && isEtagConflict(error)) continue;
         throw error;
@@ -60,7 +66,8 @@ async function runSync(): Promise<void> {
         store.setSyncStatus("idle", "配置已改变，请重新同步");
         return;
       }
-      const result = { ...merged, meta: { ...merged.meta, etag } };
+      let result = includeImages ? markProductImagesSynced(merged) : merged;
+      result = { ...result, meta: { ...result.meta, etag } };
       if (useDataStore.getState().data === local) {
         applyingRemote = true;
         try {
@@ -84,7 +91,13 @@ async function runSync(): Promise<void> {
       await writeDeviceStorage(() => set(SUCCESS_KEY, new Date().toISOString()));
       window.dispatchEvent(new Event(SYNC_SUCCESS_EVENT));
       const fallbackNote = consumeWebDavDirectFallback() ? "（服务端代理不可达，已通过浏览器直连云盘）" : "";
-      store.setSyncStatus("synced", `${stats ? formatMergeMessage(stats) : "已上传到云盘"}${fallbackNote}`);
+      const imageNote =
+        includeImages && pendingProductImages(local).count === 0
+          ? "（含商品图）"
+          : !includeImages
+            ? "（未含商品图）"
+            : "";
+      store.setSyncStatus("synced", `${stats ? formatMergeMessage(stats) : "已上传到云盘"}${imageNote}${fallbackNote}`);
       return;
     }
   } catch (error) {
@@ -99,13 +112,19 @@ async function runSync(): Promise<void> {
   }
 }
 
-export function syncNow(): Promise<void> {
+export function syncNow(opts?: { includeImages?: boolean }): Promise<void> {
   try {
     assertDeviceStorageWritable();
   } catch (error) {
     return Promise.reject(error);
   }
-  if (!inFlight) inFlight = runSync().finally(() => (inFlight = null));
+  if (!inFlight) {
+    pushIncludeImages = opts?.includeImages;
+    inFlight = runSync().finally(() => {
+      inFlight = null;
+      pushIncludeImages = undefined;
+    });
+  }
   return inFlight;
 }
 

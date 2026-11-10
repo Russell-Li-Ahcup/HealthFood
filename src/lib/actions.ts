@@ -2,6 +2,7 @@
 
 import { addDaysKey, enumerateDays, todayKey, weekStartOf } from "@/lib/dates";
 import { consumeForEntry } from "@/lib/inventory/consume";
+import { effectiveFiberStyle } from "@/lib/nutrition/fiber";
 import { defaultMealSplit, MODE_CONFIG } from "@/lib/nutrition/modes";
 import { scaleItems } from "@/lib/nutrition/recipe";
 import { computeTargets } from "@/lib/nutrition/targets";
@@ -10,6 +11,8 @@ import { newSeed } from "@/lib/planner/random";
 import type { EatOutLevel } from "@/lib/planner/eatOut";
 import { generateId, type HealthData, type MealEntry, type MealType, type Mode, type Product, type Profile, type RecipeItem, type ShoppingItem, type ShoppingTrip, type StorageType } from "@/lib/schema/data";
 import { amountLabel, serveStyle } from "@/lib/food/serve";
+import { buyGForQty, shoppingBuyUnit } from "@/lib/product-count";
+import { applyProductImageChange } from "@/lib/product-image";
 import { reuseProduct } from "@/lib/shopping/catalog";
 import { buildTrips, tripId } from "@/lib/shopping/demand";
 import { cycleContaining, lastTripOnOrBefore, shoppingDates } from "@/lib/shopping/schedule";
@@ -96,11 +99,14 @@ export function planWeekIn(d: HealthData, now: string, opts: PlanOptions = {}): 
     untilDate: cycle.end,
     fromDate,
     mode: data.profile!.mode,
+    fiberStyle: effectiveFiberStyle(data.profile!),
     daily: computeTargets(data.profile!, data.weightLogs),
     settings: data.settings,
     recipes: data.recipes,
     ingredients: data.ingredients,
+    products: data.products,
     inventory: data.inventory,
+    priorEntries: data.mealEntries.filter((e) => e.date < cycle.start && e.kind === "home" && e.items.length > 0),
     existing,
     tripDates: tripDatesFor(data, weekStartOf(cycle.start)),
     seed: opts.avoid ? newSeed() : seedFor(data, cycle.start),
@@ -125,8 +131,14 @@ export function syncTripsIn(d: HealthData, now: string): HealthData {
   const today = todayKey();
   const weekStart = weekStartOf(today);
   const dates = [...new Set(tripDatesFor(d, weekStart))].sort();
+  const profile = d.profile;
+  const daily = profile ? computeTargets(profile, d.weightLogs) : undefined;
   const trips = buildTrips({
     tripDates: dates,
+    skippedTripDates: d.settings.shopping.skippedTripDates,
+    mode: profile?.mode,
+    profile: profile ?? undefined,
+    dailyKcal: daily?.kcal,
     entries: d.mealEntries,
     ingredients: d.ingredients,
     products: d.products,
@@ -174,6 +186,8 @@ export function ensureOpenTripIn(d: HealthData, now: string): { data: HealthData
 function productLine(product: Omit<Product, "updatedAt">, qty = 1, extra: Partial<ShoppingItem> = {}): ShoppingItem {
   const buyQty = Math.max(1, qty);
   const packG = product.packG;
+  const ing = store().data.ingredients.find((i) => i.id === product.ingredientId);
+  const buyG = buyGForQty(product as Product, buyQty, ing);
   return {
     ingredientId: product.ingredientId,
     productId: product.id,
@@ -182,8 +196,8 @@ function productLine(product: Omit<Product, "updatedAt">, qty = 1, extra: Partia
     packG,
     needG: extra.needG ?? 0,
     buyQty,
-    buyUnit: packG ? "包" : "个",
-    buyG: packG ? buyQty * packG : 0,
+    buyUnit: shoppingBuyUnit(product as Product, ing),
+    buyG,
     estPrice: product.price !== undefined ? buyQty * product.price : undefined,
     checked: false,
     freeze: false,
@@ -374,14 +388,18 @@ export async function toggleTripItem(tripId: string, key: string) {
 }
 
 export async function saveProduct(product: Omit<Product, "updatedAt">) {
-  await store().update((d, now) => upsertIn(d, "products", [product], now));
+  await store().update((d, now) => {
+    const prev = d.products.find((p) => p.id === product.id);
+    const body = applyProductImageChange(prev, product);
+    return upsertIn(d, "products", [{ ...body, updatedAt: now } as Product], now);
+  });
 }
 
 /** 把一件完整商品写进清单。同名会沿用已有档案。没有打开的采购日时会自动建一份。 */
 export async function addProductToList(product: Omit<Product, "updatedAt">, targetTripId?: string) {
   await store().update((d, now) => {
     const saved = reuseProduct(d.products, product);
-    let data = upsertIn(d, "products", [saved], now);
+    let data = upsertIn(d, "products", [{ ...saved, updatedAt: now } as Product], now);
     const ensured = targetTripId
       ? { data, trip: data.shoppingTrips.find((t) => t.id === targetTripId) }
       : ensureOpenTripIn(data, now);
@@ -428,9 +446,12 @@ export async function setPackCount(tripId: string, key: string, packs: number) {
     const buyQty = Math.max(0, Math.round(packs));
     const items = trip.items.map((i) => {
       if (itemKey(i) !== key) return i;
-      const packG = i.packG ?? d.products.find((p) => p.id === i.productId)?.packG;
-      const price = d.products.find((p) => p.id === i.productId)?.price;
-      return { ...i, buyQty, packG, buyG: packG ? buyQty * packG : 0, qtyLocked: true, estPrice: price !== undefined ? buyQty * price : undefined };
+      const product = i.productId ? d.products.find((p) => p.id === i.productId) : undefined;
+      const ing = product?.ingredientId ? d.ingredients.find((x) => x.id === product.ingredientId) : undefined;
+      const packG = i.packG ?? product?.packG;
+      const price = product?.price;
+      const buyG = product ? buyGForQty(product, buyQty, ing) : packG ? buyQty * packG : 0;
+      return { ...i, buyQty, packG, buyG, qtyLocked: true, estPrice: price !== undefined ? buyQty * price : undefined };
     });
     return upsertIn(d, "shoppingTrips", [{ ...trip, items }], now);
   });
@@ -475,7 +496,8 @@ export async function deleteProduct(productId: string) {
 
 function lotQuantityG(item: ShoppingItem, product?: Product, ingredient?: { unitWeightG: number; purchaseUnit: string }): number {
   if (item.buyG > 0) return item.buyG;
-  const packG = item.packG ?? product?.packG;
+  if (product) return buyGForQty(product, item.buyQty, ingredient as import("@/lib/schema/data").Ingredient | undefined);
+  const packG = item.packG;
   if (packG) return item.buyQty * packG;
   if (ingredient && ingredient.purchaseUnit !== "g") return item.buyQty * (ingredient.unitWeightG || 1);
   return item.buyQty;
@@ -528,7 +550,45 @@ export async function reopenTrip(tripId: string) {
     if (!trip) return d;
     const added = d.inventory.filter((i) => i.sourceTripId === tripId).map((i) => i.id);
     let data = removeIn(d, "inventory", added, now);
+    const skip = d.settings.shopping.skippedTripDates.filter((x) => x !== trip.date);
+    data = {
+      ...data,
+      settings: {
+        ...data.settings,
+        shopping: { ...data.settings.shopping, skippedTripDates: skip },
+        updatedAt: now,
+      },
+    };
     data = upsertIn(data, "shoppingTrips", [{ ...trip, status: "planned" }], now);
+    return syncTripsIn(data, now);
+  });
+}
+
+/** 删除一趟采购（计划中的直接删；已完成的会撤销对应入库）。该采购日会记入跳过列表，避免自动重建。 */
+export async function deleteShoppingTrip(tripId: string) {
+  await store().update((d, now) => {
+    const trip = d.shoppingTrips.find((t) => t.id === tripId);
+    if (!trip) return d;
+    let data = d;
+    if (trip.status === "done") {
+      const added = d.inventory.filter((i) => i.sourceTripId === tripId).map((i) => i.id);
+      if (added.length) data = removeIn(data, "inventory", added, now);
+    }
+    data = removeIn(data, "shoppingTrips", [tripId], now);
+    const skipped = new Set(data.settings.shopping.skippedTripDates ?? []);
+    skipped.add(trip.date);
+    let manualDates = data.settings.shopping.manualDates;
+    if (data.settings.shopping.mode === "manual") {
+      manualDates = manualDates.filter((x) => x !== trip.date);
+    }
+    data = {
+      ...data,
+      settings: {
+        ...data.settings,
+        shopping: { ...data.settings.shopping, skippedTripDates: [...skipped], manualDates },
+        updatedAt: now,
+      },
+    };
     return syncTripsIn(data, now);
   });
 }
@@ -620,6 +680,7 @@ export function rescaleFutureMeals(d: HealthData, now: string): HealthData {
   if (!d.profile) return d;
   const daily = computeTargets(d.profile, d.weightLogs);
   const ing = new Map(d.ingredients.map((i) => [i.id, i]));
+  const products = new Map(d.products.map((p) => [p.id, p]));
   const recipes = new Map(d.recipes.map((r) => [r.id, r]));
   const today = todayKey();
   const dates = [...new Set(d.mealEntries.filter((e) => e.date >= today).map((e) => e.date))];
@@ -629,9 +690,9 @@ export function rescaleFutureMeals(d: HealthData, now: string): HealthData {
     const open = day.filter((e) => !e.eaten && !e.locked && e.kind === "home" && e.recipeId);
     if (open.length === 0) continue;
     const openIds = new Set(open.map((e) => e.id));
-    const fixedKcal = dayNutrients(day.filter((e) => !openIds.has(e.id)), ing).kcal;
+    const fixedKcal = dayNutrients(day.filter((e) => !openIds.has(e.id)), ing, products).kcal;
     const target = Math.max(0, daily.kcal - fixedKcal);
-    const openKcal = dayNutrients(open, ing).kcal;
+    const openKcal = dayNutrients(open, ing, products).kcal;
     if (openKcal < 1 || target <= 0) continue;
     const ratio = target / openKcal;
     if (Math.abs(ratio - 1) < 0.04) continue;

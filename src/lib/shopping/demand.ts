@@ -3,6 +3,9 @@ import { grossGrams } from "@/lib/inventory/consume";
 import { inventoryIngredientId } from "@/lib/inventory/label";
 import { usableDays } from "@/lib/planner/generate";
 import type { Ingredient, InventoryItem, MealEntry, Product, ShoppingItem, ShoppingTrip } from "@/lib/schema/data";
+import { effectiveFiberStyle, isHeavyVegetable, minimalVegetables } from "@/lib/nutrition/fiber";
+import { buyGForQty, shoppingBuyUnit, suggestBuyQtyForNeedG } from "@/lib/product-count";
+import type { Mode, Profile } from "@/lib/schema/data";
 import { nextTripAfter } from "./schedule";
 
 export const tripId = (date: string) => `trip_${date}`;
@@ -32,6 +35,10 @@ export interface NeedLine {
 
 interface TripInput {
   tripDates: string[];
+  skippedTripDates?: string[];
+  mode?: Mode;
+  profile?: Pick<Profile, "mode" | "fiberStyle">;
+  dailyKcal?: number;
   entries: MealEntry[];
   ingredients: Ingredient[];
   products: Product[];
@@ -75,14 +82,46 @@ function mealNeed(entries: MealEntry[], from: string, to: string, ing: Map<strin
   return need;
 }
 
-function likedProduct(ingredientId: string, products: Product[], prev?: ShoppingItem): Product | undefined {
+/** 优先：清单里指定过的商品 → 常买 → 任意关联档案 → 无则返回 undefined（走食材建议行）。 */
+export function pickProductForIngredient(ingredientId: string, products: Product[], prev?: ShoppingItem): Product | undefined {
   if (prev?.productId) {
     const chosen = products.find((p) => p.id === prev.productId);
     if (chosen) return chosen;
   }
-  return products
-    .filter((p) => p.ingredientId === ingredientId && p.repeat)
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+  const linked = products.filter((p) => p.ingredientId === ingredientId);
+  if (linked.length === 0) return undefined;
+  const repeat = linked.filter((p) => p.repeat);
+  const score = (p: Product) =>
+    `${p.lastBoughtAt ?? ""}\t${String(p.boughtCount ?? 0).padStart(6, "0")}\t${p.updatedAt}`;
+  const pool = repeat.length > 0 ? repeat : linked;
+  return [...pool].sort((a, b) => score(b).localeCompare(score(a)))[0];
+}
+
+function lineFromIngredient(
+  ingredient: Ingredient,
+  opts: {
+    needG: number;
+    checked: boolean;
+    freeze: boolean;
+    warning?: string;
+    manual?: boolean;
+    qtyLocked?: boolean;
+  },
+): ShoppingItem {
+  const purchase = roundPurchase(Math.max(opts.needG, ingredient.minPurchaseG), ingredient);
+  return {
+    ingredientId: ingredient.id,
+    needG: Math.round(opts.needG),
+    buyQty: purchase.buyQty,
+    buyUnit: purchase.buyUnit,
+    buyG: purchase.buyG,
+    estPrice: purchase.estPrice,
+    manual: opts.manual,
+    qtyLocked: opts.qtyLocked,
+    checked: opts.checked,
+    freeze: opts.freeze,
+    warning: opts.warning,
+  };
 }
 
 function shelfWarning(ingredient: Ingredient, date: string, lastUse: string): { freeze: boolean; warning?: string } {
@@ -94,10 +133,14 @@ function shelfWarning(ingredient: Ingredient, date: string, lastUse: string): { 
   return { freeze: false, warning: `保质期 ${ingredient.shelfLifeDays} 天，第 ${span + 1} 天还要用，建议中途补购` };
 }
 
-function lineFromProduct(product: Product, opts: { needG: number; buyQty: number; qtyLocked?: boolean; manual?: boolean; checked: boolean; freeze: boolean; warning?: string }): ShoppingItem {
+function lineFromProduct(
+  product: Product,
+  ingredient: Ingredient | undefined,
+  opts: { needG: number; buyQty: number; qtyLocked?: boolean; manual?: boolean; checked: boolean; freeze: boolean; warning?: string },
+): ShoppingItem {
   const packG = product.packG;
   const buyQty = Math.max(1, opts.buyQty);
-  const buyG = packG ? buyQty * packG : 0;
+  const buyG = buyGForQty(product, buyQty, ingredient);
   return {
     ingredientId: product.ingredientId,
     productId: product.id,
@@ -106,7 +149,7 @@ function lineFromProduct(product: Product, opts: { needG: number; buyQty: number
     packG,
     needG: Math.round(opts.needG),
     buyQty,
-    buyUnit: packG ? "包" : "个",
+    buyUnit: shoppingBuyUnit(product, ingredient),
     buyG,
     estPrice: product.price !== undefined ? buyQty * product.price : undefined,
     checked: opts.checked,
@@ -119,12 +162,13 @@ function lineFromProduct(product: Product, opts: { needG: number; buyQty: number
  * 采购清单以用户添加的完整商品为准。饮食方案只用来：
  * - 给已有商品补上还差多少、保质期提示
  * - 把你标记过「下次还买」的商品自动放进清单
- * 不会再把食材名直接写成清单行。
+ * 会按缺口自动写清单行（有商品档案用商品，否则按食材采购单位估算）。
  */
 export function buildTrips(input: TripInput): ShoppingTrip[] {
   const ing = new Map(input.ingredients.map((i) => [i.id, i]));
   const existing = new Map(input.existingTrips.map((t) => [t.id, t]));
-  const upcoming = input.tripDates.filter((d) => d >= input.today).sort();
+  const skip = new Set(input.skippedTripDates ?? []);
+  const upcoming = input.tripDates.filter((d) => d >= input.today && !skip.has(d)).sort();
   const firstPending = upcoming.find((d) => existing.get(tripId(d))?.status !== "done");
   const trips: ShoppingTrip[] = [];
 
@@ -153,9 +197,10 @@ export function buildTrips(input: TripInput): ShoppingTrip[] {
       const lastUse = ingredientId ? need.get(ingredientId)?.lastUse ?? date : date;
       const shelf = ingredient ? shelfWarning(ingredient, date, lastUse) : { freeze: earlier.freeze, warning: earlier.warning };
       const freeze = Boolean(earlier.freeze || shelf.freeze);
-      const buyQty = earlier.qtyLocked || earlier.manual ? earlier.buyQty : product.packG && net > 1 ? packsFor(net, product.packG) : Math.max(1, earlier.buyQty);
+      const buyQty =
+        earlier.qtyLocked || earlier.manual ? earlier.buyQty : net > 1 ? suggestBuyQtyForNeedG(product, net, ingredient) : Math.max(1, earlier.buyQty);
       items.push(
-        lineFromProduct(product, {
+        lineFromProduct(product, ingredient, {
           needG: Math.max(0, net),
           buyQty,
           qtyLocked: earlier.qtyLocked,
@@ -171,19 +216,33 @@ export function buildTrips(input: TripInput): ShoppingTrip[] {
       if (items.some((i) => i.ingredientId === ingredientId)) continue;
       const net = line.needG - Math.max(0, available.get(ingredientId) ?? 0);
       if (net <= 1) continue;
-      const product = likedProduct(ingredientId, input.products);
-      if (!product) continue;
       const ingredient = ing.get(ingredientId);
-      const shelf = ingredient ? shelfWarning(ingredient, date, line.lastUse) : { freeze: false };
-      items.push(
-        lineFromProduct(product, {
-          needG: net,
-          buyQty: product.packG ? packsFor(net, product.packG) : 1,
-          checked: checked.has(product.id),
-          freeze: shelf.freeze,
-          warning: shelf.warning,
-        }),
-      );
+      if (!ingredient) continue;
+      const profile = input.profile ?? { mode: input.mode ?? "maintain", fiberStyle: effectiveFiberStyle({ mode: input.mode ?? "maintain" }) };
+      if (minimalVegetables(profile) && isHeavyVegetable(ingredient)) continue;
+      const prevLine = prev?.items.find((i) => i.ingredientId === ingredientId);
+      const product = pickProductForIngredient(ingredientId, input.products, prevLine);
+      const shelf = shelfWarning(ingredient, date, line.lastUse);
+      if (product) {
+        items.push(
+          lineFromProduct(product, ingredient, {
+            needG: net,
+            buyQty: suggestBuyQtyForNeedG(product, net, ingredient),
+            checked: checked.has(product.id),
+            freeze: shelf.freeze,
+            warning: shelf.warning,
+          }),
+        );
+      } else {
+        items.push(
+          lineFromIngredient(ingredient, {
+            needG: net,
+            checked: checked.has(ingredientId),
+            freeze: shelf.freeze,
+            warning: shelf.warning,
+          }),
+        );
+      }
     }
 
     const trip: ShoppingTrip = { id: tripId(date), date, coversFrom: date, coversTo, status: "planned", items, updatedAt: input.now };

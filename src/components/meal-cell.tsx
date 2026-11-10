@@ -11,7 +11,9 @@ import { diffDays } from "@/lib/dates";
 import { fmt, useIngredientMap, useProductMap, useRecipeMap } from "@/lib/hooks";
 import { itemsNutrients } from "@/lib/nutrition/recipe";
 import { EAT_OUT_LEVELS, eatOutKcal, type EatOutLevel } from "@/lib/planner/eatOut";
+import { formatMealTimeLabel } from "@/lib/nutrition/meal-times";
 import { isUserPlannedMeal, isUserRecipe, MEAL_LABEL, type MealEntry } from "@/lib/schema/data";
+import { shortagesForMeal } from "@/lib/inventory/availability";
 import { lastTripOnOrBefore } from "@/lib/shopping/schedule";
 import { useDataStore } from "@/lib/store/data-store";
 import { Button, cn, Input, Modal, NumberInput } from "./ui";
@@ -34,6 +36,10 @@ export function useShelfRisk(entry: MealEntry, tripDates: string[]) {
 }
 
 export function MealCell({ entry, tripDates, compact, planMode }: { entry: MealEntry; tripDates: string[]; compact?: boolean; planMode?: boolean }) {
+  const settings = useDataStore((s) => s.data.settings);
+  const inventory = useDataStore((s) => s.data.inventory);
+  const productsList = useDataStore((s) => s.data.products);
+  const mealEntries = useDataStore((s) => s.data.mealEntries);
   const recipes = useRecipeMap();
   const ing = useIngredientMap();
   const products = useProductMap();
@@ -43,8 +49,13 @@ export function MealCell({ entry, tripDates, compact, planMode }: { entry: MealE
   const recipe = entry.recipeId ? recipes.get(entry.recipeId) : undefined;
   const userPlanned = isUserPlannedMeal(entry, recipe);
   const presetPlaceholder = Boolean(planMode && entry.kind === "home" && entry.items.length > 0 && !userPlanned);
-  const n = itemsNutrients(entry.items, ing);
+  const n = itemsNutrients(entry.items, ing, products);
   const { freeze, risk } = useShelfRisk(entry, tripDates);
+  const shortages = useMemo(() => {
+    if (entry.kind !== "home" || entry.items.length === 0) return [];
+    return shortagesForMeal(entry, inventory, productsList, mealEntries, ing);
+  }, [entry, inventory, productsList, mealEntries, ing]);
+  const stockGap = presetPlaceholder && shortages.length > 0;
   const title =
     entry.customName ||
     recipe?.name ||
@@ -81,7 +92,9 @@ export function MealCell({ entry, tripDates, compact, planMode }: { entry: MealE
             : entry.kind === "skip"
               ? "bg-gray-50 ring-gray-100"
               : presetPlaceholder
-                ? "bg-gray-50/60 ring-gray-100/80 hover:ring-gray-200"
+                ? stockGap
+                  ? "bg-amber-50/90 ring-2 ring-amber-300 hover:ring-amber-400"
+                  : "bg-gray-50/60 ring-gray-100/80 hover:ring-gray-200"
                 : planMode && userPlanned
                   ? "bg-white ring-2 ring-brand-200 shadow-sm hover:ring-brand-300"
                   : "bg-white ring-gray-100 hover:ring-brand-200",
@@ -90,12 +103,16 @@ export function MealCell({ entry, tripDates, compact, planMode }: { entry: MealE
         )}
       >
         <div className="flex items-center justify-between gap-1">
-          <span className="text-[11px] font-medium text-gray-400">{MEAL_LABEL[entry.mealType]}</span>
+          <span className="text-[11px] font-medium text-gray-400">
+            {MEAL_LABEL[entry.mealType]}
+            <span className="ml-1 font-normal text-gray-300">{formatMealTimeLabel(entry.mealType, settings)}</span>
+          </span>
           <div className="flex items-center gap-0.5 text-gray-400">
             {entry.locked && <Lock size={12} className="text-brand-600" />}
             {entry.eaten && <Check size={12} className="text-brand-600" />}
             {freeze.length > 0 && <Snowflake size={12} className="text-sky-500" aria-label="需冷冻保存" />}
             {risk.length > 0 && <TriangleAlert size={12} className="text-amber-500" aria-label="保质期风险" />}
+            {stockGap && <TriangleAlert size={12} className="text-amber-600" aria-label="库存不够" />}
             <button onClick={() => openMenu("main")} className="rounded p-0.5 hover:bg-gray-100 hover:text-gray-700" aria-label="操作">
               <MoreHorizontal size={14} />
             </button>
@@ -106,10 +123,22 @@ export function MealCell({ entry, tripDates, compact, planMode }: { entry: MealE
             <>
               {presetPlaceholder ? (
                 <>
-                  <div className="text-[12px] leading-snug text-gray-400">营养占位（推荐菜谱）</div>
-                  <div className="mt-0.5 truncate text-[10px] text-gray-300" title={title}>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="text-[12px] leading-snug text-gray-500">营养占位（推荐）</span>
+                    {stockGap ? (
+                      <span className="rounded bg-amber-200/80 px-1 py-px text-[9px] font-semibold text-amber-950">库存不够</span>
+                    ) : (
+                      <span className="rounded bg-emerald-100/80 px-1 py-px text-[9px] font-medium text-emerald-800">库存够做</span>
+                    )}
+                  </div>
+                  <div className={cn("mt-0.5 truncate font-medium leading-snug", stockGap ? "text-amber-950" : "text-gray-500")} title={title}>
                     {recipe?.name ?? title}
                   </div>
+                  {stockGap && (
+                    <div className="mt-0.5 text-[11px] font-medium leading-snug text-amber-800">
+                      缺：{shortages.map((s) => s.name).join("、")}
+                    </div>
+                  )}
                   <div className="mt-0.5 text-[11px] text-gray-400">
                     {fmt(n.kcal)} 千卡 · 蛋白 {fmt(n.proteinG)}g{entry.scale !== 1 && ` · ${entry.scale} 份`}
                   </div>
@@ -158,6 +187,15 @@ export function MealCell({ entry, tripDates, compact, planMode }: { entry: MealE
             <Plus size={11} /> 自己配
           </button>
         )}
+        {!compact && presetPlaceholder && entry.kind === "home" && !entry.locked && !entry.eaten && entry.items.length > 0 && (
+          <button
+            onClick={() => run(() => rerollMeal(entry))}
+            className="absolute bottom-1.5 right-1.5 hidden rounded-md bg-white p-1 text-gray-400 shadow-sm ring-1 ring-gray-100 hover:text-brand-600 group-hover:block"
+            title={stockGap ? "换一个库存够的" : "换一个推荐"}
+          >
+            <RefreshCw size={12} />
+          </button>
+        )}
         {!compact && !presetPlaceholder && entry.kind === "home" && !entry.locked && !entry.eaten && entry.items.length > 0 && (
           <button
             onClick={() => run(() => rerollMeal(entry))}
@@ -168,7 +206,18 @@ export function MealCell({ entry, tripDates, compact, planMode }: { entry: MealE
           </button>
         )}
       </div>
-      {menu && <MealMenu entry={entry} open startView={startView} onClose={() => setMenu(false)} run={run} freeze={freeze} risk={risk} />}
+      {menu && (
+        <MealMenu
+          entry={entry}
+          open
+          startView={startView}
+          onClose={() => setMenu(false)}
+          run={run}
+          freeze={freeze}
+          risk={risk}
+          shortages={presetPlaceholder ? shortages : []}
+        />
+      )}
     </>
   );
 }
@@ -181,6 +230,7 @@ function MealMenu({
   run,
   freeze,
   risk,
+  shortages,
 }: {
   entry: MealEntry;
   open: boolean;
@@ -189,6 +239,7 @@ function MealMenu({
   run: (fn: () => Promise<void>) => Promise<void>;
   freeze: string[];
   risk: string[];
+  shortages: { name: string }[];
 }) {
   const recipes = useDataStore((s) => s.data.recipes);
   const ing = useIngredientMap();
@@ -231,7 +282,7 @@ function MealMenu({
             <div className="rounded-xl bg-gray-50 p-3">
               <div className="font-semibold">{entry.customName || recipe?.name || "自己配的一餐"}</div>
               <div className="mt-1 text-xs text-gray-500">
-                {entry.scale} 份 · {fmt(itemsNutrients(entry.items, ing).kcal)} 千卡
+                {entry.scale} 份 · {fmt(itemsNutrients(entry.items, ing, products).kcal)} 千卡
                 {recipe ? ` · 约 ${recipe.cookMinutes} 分钟` : ""}
               </div>
               <ul className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
@@ -269,6 +320,11 @@ function MealMenu({
               {risk.length > 0 && (
                 <p className="mt-1 flex items-center gap-1 text-xs text-amber-600">
                   <TriangleAlert size={12} /> {risk.join("、")} 可能已过保质期，建议补购或换一个。
+                </p>
+              )}
+              {shortages.length > 0 && (
+                <p className="mt-2 flex items-center gap-1 rounded-lg bg-amber-100/80 px-2 py-1.5 text-xs font-medium text-amber-950">
+                  <TriangleAlert size={12} /> 当前库存不够：{shortages.map((s) => s.name).join("、")}。可点「换一个」或去采购。
                 </p>
               )}
             </div>
@@ -367,7 +423,7 @@ function MealMenu({
                     {r.name}
                     <span className="ml-2 text-[11px] text-gray-400">{isUserRecipe(r) ? "我的" : "推荐"}</span>
                   </span>
-                  <span className="text-xs text-gray-400">{fmt(itemsNutrients(r.items, ing).kcal)} 千卡</span>
+                  <span className="text-xs text-gray-400">{fmt(itemsNutrients(r.items, ing, products).kcal)} 千卡</span>
                 </button>
               ))}
           </div>

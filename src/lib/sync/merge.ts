@@ -1,7 +1,9 @@
+import { productPhotosList } from "@/lib/product-photos";
 import {
   COLLECTIONS,
   type CollectionName,
   type HealthData,
+  type Product,
   type ShoppingTrip,
   type Tombstones,
 } from "@/lib/schema/data";
@@ -33,6 +35,22 @@ export function mergeTombstones(local: Tombstones, remote: Tombstones, now = Dat
   return Object.fromEntries(
     COLLECTIONS.map((name) => [name, mergeTombstoneMap(local[name], remote[name], cutoff)]),
   ) as Tombstones;
+}
+
+function mergeProduct(winner: Product, other: Product): Product {
+  const wPhotos = productPhotosList(winner);
+  const oPhotos = productPhotosList(other);
+  if (wPhotos.length === 0 && oPhotos.length > 0) {
+    return {
+      ...winner,
+      image: other.image,
+      productPhotos: other.productPhotos,
+      imageRev: other.imageRev,
+      imageSyncedRev: other.imageSyncedRev,
+    };
+  }
+  if (wPhotos.length > 0 && oPhotos.length === 0) return winner;
+  return winner;
 }
 
 function mergeTrip(winner: ShoppingTrip, other: ShoppingTrip): ShoppingTrip {
@@ -70,6 +88,8 @@ function mergeCollection<T extends Entity>(
       let winner = localNewer ? l : r;
       if (name === "shoppingTrips" && !same) {
         winner = mergeTrip(winner as unknown as ShoppingTrip, (localNewer ? r : l) as unknown as ShoppingTrip) as unknown as T;
+      } else if (name === "products" && !same) {
+        winner = mergeProduct(winner as unknown as Product, (localNewer ? r : l) as unknown as Product) as unknown as T;
       }
       result.push(winner);
     } else {
