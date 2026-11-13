@@ -36,11 +36,11 @@ export default function RecipesPage() {
   return (
     <div className="space-y-4">
       <PageTitle
-        title="菜单"
-        subtitle="推荐菜单只作随机抽选，不会写进「我的菜单」。随机排出到下次采购前的菜之后，再按这些菜决定买多少。"
+        title="菜品"
+        subtitle="每条都是独立菜品（如可乐鸡翅、米饭），不要写成套餐。用料只选原料；一餐可组合多道菜。"
         action={
           <Button onClick={() => setEditing("new")}>
-            <Plus size={16} /> 新建菜单
+            <Plus size={16} /> 新建菜品
           </Button>
         }
       />
@@ -48,7 +48,7 @@ export default function RecipesPage() {
         <div className="inline-flex rounded-xl bg-gray-100 p-1">
           {(
             [
-              ["mine", "我的菜单"],
+              ["mine", "我的菜品"],
               ["recommend", "推荐"],
             ] as const
           ).map(([id, label]) => (
@@ -61,7 +61,7 @@ export default function RecipesPage() {
             </button>
           ))}
         </div>
-        <Input placeholder="搜索菜单" value={query} onChange={(e) => setQuery(e.target.value)} className="max-w-56" />
+        <Input placeholder="搜索菜品" value={query} onChange={(e) => setQuery(e.target.value)} className="max-w-56" />
         {(["all", ...MEAL_OPTIONS] as const).map((m) => (
           <button
             key={m}
@@ -74,7 +74,7 @@ export default function RecipesPage() {
       </div>
       {list.length === 0 ? (
         <p className="rounded-2xl border border-dashed border-gray-200 p-8 text-center text-sm text-gray-500">
-          {tab === "mine" ? "还没有自己的菜单。推荐菜不会自动写进来，需要的话可以新建。" : "暂无推荐菜单。"}
+          {tab === "mine" ? "还没有自己的菜品。推荐菜不会自动写进来，需要的话可以新建独立菜（不要套餐）。" : "暂无推荐菜品。"}
         </p>
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -162,11 +162,14 @@ function RecipeEditor({ recipe, onClose }: { recipe: Recipe | null; onClose: () 
   const toggle = <T,>(list: T[], v: T) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
   return (
-    <Modal open onClose={onClose} title={readonly ? "推荐菜单" : recipe ? "编辑菜单" : "新建菜单"} wide>
-      {readonly && <p className="mb-3 rounded-xl bg-gray-50 px-3 py-2 text-xs text-gray-500">这是推荐菜，只作为随机抽选池，不会写进「我的菜单」。写进计划后才会拿去算采购量。</p>}
+    <Modal open onClose={onClose} title={readonly ? "推荐菜品" : recipe ? "编辑菜品" : "新建菜品"} wide>
+      {readonly && <p className="mb-3 rounded-xl bg-gray-50 px-3 py-2 text-xs text-gray-500">这是推荐菜品，只作为随机抽选池，不会写进「我的菜品」。写进计划后才会拿去算采购量。</p>}
+      {!readonly && (
+        <p className="mb-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-900">请只建一道菜（如「番茄炒蛋」），主食另建「米饭」。一餐可在计划里多选组合。</p>
+      )}
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label="菜名" className="sm:col-span-2">
-          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：番茄炒蛋 + 米饭" disabled={readonly} />
+          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：可乐鸡翅（不要写成套餐）" disabled={readonly} />
         </Field>
         <Field label="烹饪时间（分钟）">
           <NumberInput value={cookMinutes} onChange={setCook} disabled={readonly} />
@@ -207,11 +210,11 @@ function RecipeEditor({ recipe, onClose }: { recipe: Recipe | null; onClose: () 
         </div>
       </div>
 
-      <h4 className="mb-2 mt-5 text-sm font-semibold text-gray-700">一份的食材用量（可食部克数）</h4>
+      <h4 className="mb-2 mt-5 text-sm font-semibold text-gray-700">一份的原料用量（可食部克数）</h4>
       <div className="space-y-2">
         {items.map((item, idx) => (
           <div key={item.ingredientId} className="flex items-center gap-2">
-            <span className="flex-1 text-sm">{ing.get(item.ingredientId)?.name ?? "已删除食材"}</span>
+            <span className="flex-1 text-sm">{ing.get(item.ingredientId)?.name ?? "已删除原料"}</span>
             <NumberInput
               value={item.grams}
               onChange={(v) => setItems(items.map((x, i) => (i === idx ? { ...x, grams: v ?? 0 } : x)))}
@@ -229,7 +232,7 @@ function RecipeEditor({ recipe, onClose }: { recipe: Recipe | null; onClose: () 
         {!readonly && (
           <div className="flex gap-2">
             <Select value={adding} onChange={(e) => setAdding(e.target.value)}>
-              <option value="">选择要添加的食材…</option>
+              <option value="">选择要添加的原料…</option>
               {ingredients
                 .filter((i) => !items.some((x) => x.ingredientId === i.id))
                 .map((i) => (

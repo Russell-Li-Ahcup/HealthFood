@@ -11,6 +11,7 @@ import {
   type Settings,
 } from "@/lib/schema/data";
 import { loadData, saveData } from "@/lib/storage/repository";
+import { needsDemoUser, seedDemoUser } from "@/data/demo-user";
 import { seedPresets } from "@/data/presets";
 
 export type SyncStatus = "idle" | "syncing" | "synced" | "error";
@@ -84,10 +85,16 @@ export const useDataStore = create<DataState>((set, get) => ({
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         let data = await timeout(loadData(), 12_000, "本地数据读取超时");
+        let seeded = false;
         if (data.ingredients.length === 0 && data.recipes.length === 0) {
           data = touchData(seedPresets(data, EPOCH));
-          await saveData(data);
+          seeded = true;
         }
+        if (needsDemoUser(data)) {
+          data = touchData(seedDemoUser(data));
+          seeded = true;
+        }
+        if (seeded) await saveData(data);
         set({ data, loaded: true, loadError: null });
         void shrinkProductImagesInBackground(data);
         return;

@@ -8,6 +8,7 @@ import { MEALS_FOR_COUNT } from "@/lib/nutrition/modes";
 import { computeDayBudgets, type DayBudget } from "@/lib/planner/eatOut";
 import { dayNutrients } from "@/lib/planner/generate";
 import type { MealEntry, Nutrients } from "@/lib/schema/data";
+import { cycleMacroStockStatus, type CycleMacroStockView } from "@/lib/inventory/macros";
 import { useDataStore } from "@/lib/store/data-store";
 
 export interface DayView {
@@ -84,8 +85,19 @@ export function useCycleView(cycleStart: string, cycleEnd: string) {
     return {
       days,
       tripDates: trips,
-      hasPlan: days.some((d) => d.entries.some((e) => e.recipeId || e.kind !== "home")),
+      hasPlan: days.some((d) => d.entries.some((e) => e.dishes?.length > 0 || e.recipeId || e.items.length > 0 || e.kind !== "home")),
       length: dates.length,
     };
   }, [cycleStart, cycleEnd, entries, settings, shoppingTrips, ing, products, targets]);
+}
+
+export function useCycleMacroStock(cycleStart: string, cycleEnd: string): CycleMacroStockView {
+  const inventory = useDataStore((s) => s.data.inventory);
+  const products = useDataStore((s) => s.data.products);
+  const ingredients = useDataStore((s) => s.data.ingredients);
+  const mealEntries = useDataStore((s) => s.data.mealEntries);
+  return useMemo(
+    () => cycleMacroStockStatus(inventory, products, ingredients, mealEntries, cycleStart, cycleEnd),
+    [inventory, products, ingredients, mealEntries, cycleStart, cycleEnd],
+  );
 }

@@ -74,7 +74,7 @@ export function serveStyle(product?: Product, ingredient?: Ingredient): ServeSty
     };
   }
 
-  if (cat === "egg" || (cat !== "vegetable" && cat !== "leafy" && COUNT_UNITS.has(purchaseUnit ?? "") && unitW >= 30 && unitW <= 80)) {
+  if (cat === "egg" || (cat !== "vegetable" && cat !== "leafy" && COUNT_UNITS.has(purchaseUnit ?? "") && unitW >= 25 && unitW <= 400)) {
     const label = purchaseUnit && purchaseUnit !== "g" ? purchaseUnit : "个";
     return {
       unit: "piece",
@@ -192,10 +192,46 @@ export function pairingHints(roles: ServeRole[], mealType: string): string[] {
   return hints;
 }
 
+function formatUnitAmount(amount: number): string {
+  const n = Math.max(0, amount);
+  if (Math.abs(n - Math.round(n)) < 0.08) return String(Math.round(n));
+  return n.toLocaleString("zh-CN", { maximumFractionDigits: 1 });
+}
+
+/** 是否用「个、根、盒、ml」等直观单位展示（肉类等仍只显示克数）。 */
+export function usesObviousServeUnit(style: ServeStyle): boolean {
+  return style.unit === "piece" || style.unit === "ml";
+}
+
+export interface MealAmountDisplay {
+  /** 鸡蛋 2 个、250 ml 等；克数菜为空。 */
+  obvious: string | null;
+  grams: string;
+}
+
+export function mealAmountDisplay(grams: number, style: ServeStyle): MealAmountDisplay {
+  const g = Math.max(0, grams);
+  const gramText = `${Math.round(g)} g`;
+  if (style.unit === "piece") {
+    const amount = formatUnitAmount(style.fromGrams(g));
+    return { obvious: `${amount} ${style.unitLabel}`, grams: gramText };
+  }
+  if (style.unit === "ml") {
+    return { obvious: `${Math.round(style.fromGrams(g))} ml`, grams: gramText };
+  }
+  if (style.unit === "pack") {
+    return { obvious: `${formatUnitAmount(style.fromGrams(g))} 包`, grams: gramText };
+  }
+  return { obvious: null, grams: gramText };
+}
+
+/** 单行文案：2 个 · 114 g 或 150 g */
+export function formatMealAmountInline(grams: number, style: ServeStyle): string {
+  const d = mealAmountDisplay(grams, style);
+  return d.obvious ? `${d.obvious} · ${d.grams}` : d.grams;
+}
+
 export function amountLabel(grams: number, style: ServeStyle): string {
-  const amount = style.fromGrams(grams);
-  if (style.unit === "ml") return `${Math.round(amount)} ml`;
-  if (style.unit === "piece") return `${amount} ${style.unitLabel}`;
-  if (style.unit === "pack") return `${amount} 包`;
-  return `${Math.round(amount)} g`;
+  const d = mealAmountDisplay(grams, style);
+  return d.obvious ?? d.grams;
 }

@@ -1,16 +1,33 @@
 "use client";
 
 import { addDaysKey, enumerateDays, todayKey, weekStartOf } from "@/lib/dates";
+import { shortagesForMeal } from "@/lib/inventory/availability";
 import { consumeForEntry } from "@/lib/inventory/consume";
 import { effectiveFiberStyle } from "@/lib/nutrition/fiber";
-import { defaultMealSplit, MODE_CONFIG } from "@/lib/nutrition/modes";
+import { defaultMealSplit, MEALS_FOR_COUNT, MODE_CONFIG } from "@/lib/nutrition/modes";
 import { scaleItems } from "@/lib/nutrition/recipe";
+import { doseSingleIngredient } from "@/lib/nutrition/single-ingredient";
 import { computeTargets } from "@/lib/nutrition/targets";
 import { dayNutrients, generateWeek, usableDays } from "@/lib/planner/generate";
 import { newSeed } from "@/lib/planner/random";
 import type { EatOutLevel } from "@/lib/planner/eatOut";
-import { generateId, type HealthData, type MealEntry, type MealType, type Mode, type Product, type Profile, type RecipeItem, type ShoppingItem, type ShoppingTrip, type StorageType } from "@/lib/schema/data";
-import { amountLabel, serveStyle } from "@/lib/food/serve";
+import {
+  generateId,
+  mealEntryId,
+  syncMealFromDishes,
+  type HealthData,
+  type MealDish,
+  type MealEntry,
+  type MealType,
+  type Mode,
+  type Product,
+  type Profile,
+  type RecipeItem,
+  type ShoppingItem,
+  type ShoppingTrip,
+  type StorageType,
+} from "@/lib/schema/data";
+import { formatMealAmountInline, serveStyle } from "@/lib/food/serve";
 import { buyGForQty, shoppingBuyUnit } from "@/lib/product-count";
 import { applyProductImageChange } from "@/lib/product-image";
 import { reuseProduct } from "@/lib/shopping/catalog";
@@ -20,6 +37,11 @@ import { removeIn, upsertIn, useDataStore } from "@/lib/store/data-store";
 
 function seedFor(d: HealthData, weekStart: string): number {
   return d.settings.weekSeeds[weekStart] ?? 1;
+}
+
+function sameDish(a: MealDish, b: MealDish): boolean {
+  if (a.recipeId !== b.recipeId || a.name !== b.name || a.scale !== b.scale || a.items.length !== b.items.length) return false;
+  return a.items.every((item, i) => item.ingredientId === b.items[i].ingredientId && item.grams === b.items[i].grams && item.productId === b.items[i].productId);
 }
 
 function sameMeal(a: MealEntry, b: MealEntry): boolean {
@@ -34,11 +56,20 @@ function sameMeal(a: MealEntry, b: MealEntry): boolean {
     a.eatOutLevel !== b.eatOutLevel ||
     a.eatOutKcal !== b.eatOutKcal ||
     a.customName !== b.customName ||
-    a.items.length !== b.items.length
+    a.items.length !== b.items.length ||
+    (a.dishes?.length ?? 0) !== (b.dishes?.length ?? 0)
   ) {
     return false;
   }
+  if ((a.dishes?.length ?? 0) > 0) {
+    return a.dishes.every((dish, i) => sameDish(dish, b.dishes[i]));
+  }
   return a.items.every((item, i) => item.ingredientId === b.items[i].ingredientId && item.grams === b.items[i].grams && item.productId === b.items[i].productId);
+}
+
+function mealRecipeIds(entry: MealEntry): string[] {
+  if (entry.dishes?.length) return entry.dishes.map((d) => d.recipeId).filter((id): id is string => Boolean(id));
+  return entry.recipeId ? [entry.recipeId] : [];
 }
 
 /**
@@ -69,7 +100,7 @@ interface PlanOptions {
   fromDate?: string;
   reseed?: boolean;
   onlyIds?: Set<string>;
-  avoid?: Record<string, string>;
+  avoid?: Record<string, string | string[]>;
 }
 
 export function cycleFromData(d: Pick<HealthData, "settings" | "shoppingTrips">, around = todayKey()) {
@@ -123,6 +154,7 @@ export function planWeekIn(d: HealthData, now: string, opts: PlanOptions = {}): 
   const stale = data.mealEntries.filter((e) => days.has(e.date) && e.date >= fromDate && !keep.has(e.id) && !e.eaten).map((e) => e.id);
   data = upsertIn(data, "mealEntries", changed, now);
   if (stale.length > 0 && !opts.onlyIds) data = removeIn(data, "mealEntries", stale, now);
+  if (!opts.onlyIds) data = cascadeShortageMealsAfter(data, now, fromDate, cycle.end, false);
   return syncTripsIn(data, now);
 }
 
@@ -228,7 +260,7 @@ export async function generatePlan(reseed = false, around?: string) {
 export function ensurePlansIn(d: HealthData, now: string): HealthData {
   if (!d.profile || !d.settings.onboarded) return d;
   const c = cycleFromData(d);
-  const has = d.mealEntries.some((e) => e.date >= c.start && e.date <= c.end && e.recipeId);
+  const has = d.mealEntries.some((e) => e.date >= c.start && e.date <= c.end && (e.dishes?.length > 0 || e.recipeId || e.items.length > 0));
   if (has) return d;
   return planWeekIn(d, now, { weekStart: c.start, untilDate: c.end, fromDate: c.start });
 }
@@ -240,23 +272,71 @@ export async function ensurePlans() {
 }
 
 export async function rerollMeal(entry: MealEntry) {
-  await store().update((d, now) =>
-    planWeekIn(d, now, {
-      ...cycleForEntry(d, entry.date),
+  const avoidIds = mealRecipeIds(entry);
+  await store().update((d, now) => {
+    const cycle = cycleForEntry(d, entry.date);
+    const data = planWeekIn(d, now, {
+      ...cycle,
       fromDate: entry.date,
       onlyIds: new Set([entry.id]),
-      avoid: entry.recipeId ? { [entry.id]: entry.recipeId } : undefined,
-    }),
-  );
+      avoid: avoidIds.length > 0 ? { [entry.id]: avoidIds } : undefined,
+    });
+    return cascadeShortageMealsAfter(data, now, entry.date, cycle.untilDate, false);
+  });
 }
 
-export async function setMealRecipe(entry: MealEntry, recipeId: string) {
+/** 重新规划某一天：未锁定、未吃的在家餐一起换一批（已锁定/已吃/外出/不吃不动）。 */
+export function replanDayIn(d: HealthData, now: string, date: string): HealthData {
+  const meals = MEALS_FOR_COUNT[d.settings.mealsPerDay];
+  const onlyIds = new Set<string>();
+  const avoid: Record<string, string | string[]> = {};
+  for (const mealType of meals) {
+    const id = mealEntryId(date, mealType);
+    const entry = d.mealEntries.find((e) => e.id === id);
+    if (!entry || entry.eaten || entry.locked || entry.kind !== "home") continue;
+    onlyIds.add(id);
+    const avoidIds = mealRecipeIds(entry);
+    if (avoidIds.length > 0) avoid[id] = avoidIds;
+  }
+  if (onlyIds.size === 0) return d;
+  const cycle = cycleForEntry(d, date);
+  const data = planWeekIn(d, now, {
+    weekStart: cycle.weekStart,
+    untilDate: cycle.untilDate,
+    fromDate: date,
+    onlyIds,
+    avoid: Object.keys(avoid).length > 0 ? avoid : undefined,
+  });
+  return cascadeShortageMealsAfter(data, now, date, cycle.untilDate, false);
+}
+
+export async function replanDay(date: string) {
+  await store().update((d, now) => replanDayIn(d, now, date));
+}
+
+/** 为一餐指定一道或多道独立菜品（替换整餐）。 */
+export async function setMealRecipes(entry: MealEntry, recipeIds: string[]) {
   await store().update((d, now) => {
-    const recipe = d.recipes.find((r) => r.id === recipeId);
-    if (!recipe) return d;
-    const next: MealEntry = { ...entry, kind: "home", recipeId, customName: undefined, scale: 1, items: recipe.items.map((i) => ({ ...i })), locked: true };
+    const recipes = recipeIds.map((id) => d.recipes.find((r) => r.id === id)).filter((r): r is NonNullable<typeof r> => Boolean(r));
+    if (recipes.length === 0) return d;
+    const dishes: MealDish[] = recipes.map((recipe, i) => ({
+      id: `${entry.id}_d${i}`,
+      recipeId: recipe.id,
+      name: recipe.name,
+      items: recipe.items.map((item) => ({ ...item })),
+      scale: 1,
+    }));
+    const next = syncMealFromDishes(
+      { ...entry, kind: "home", locked: true, eatOutLevel: undefined, eatOutKcal: undefined },
+      dishes,
+    );
     return rebalanceDay(upsertIn(d, "mealEntries", [next], now), now, entry);
   });
+}
+
+/** @deprecated 使用 setMealRecipes；保留单菜兼容。 */
+export async function setMealRecipe(entry: MealEntry, recipeId: string) {
+  return setMealRecipes(entry, [recipeId]);
 }
 
 function customMealTitle(items: RecipeItem[], d: HealthData): string {
@@ -267,12 +347,12 @@ function customMealTitle(items: RecipeItem[], d: HealthData): string {
       const product = item.productId ? products.get(item.productId) : undefined;
       const ingredient = ing.get(item.ingredientId);
       const name = product?.name ?? ingredient?.name ?? "食材";
-      return `${name} ${amountLabel(item.grams, serveStyle(product, ingredient))}`;
+      return `${name} ${formatMealAmountInline(item.grams, serveStyle(product, ingredient))}`;
     })
     .join(" + ");
 }
 
-/** 自己配一餐：按商品/食材自由组合，并锁定以免被随机冲掉。 */
+/** 自己配一餐：按商品/原料自由组合为一道菜，并锁定以免被随机冲掉。 */
 export async function setCustomMeal(entry: MealEntry, items: RecipeItem[], opts?: { name?: string; saveRecipe?: boolean }) {
   await store().update((d, now) => {
     if (items.length === 0) return d;
@@ -293,19 +373,109 @@ export async function setCustomMeal(entry: MealEntry, items: RecipeItem[], opts?
       data = upsertIn(data, "recipes", [recipe], now);
       recipeId = recipe.id;
     }
-    const next: MealEntry = {
-      ...entry,
-      kind: "home",
+    const dish: MealDish = {
+      id: `${entry.id}_custom`,
       recipeId,
-      customName: named,
+      name: named,
       items,
       scale: 1,
-      locked: true,
-      eatOutLevel: undefined,
-      eatOutKcal: undefined,
     };
+    const next = syncMealFromDishes(
+      { ...entry, kind: "home", locked: true, eatOutLevel: undefined, eatOutKcal: undefined },
+      [dish],
+    );
     return rebalanceDay(upsertIn(data, "mealEntries", [next], now), now, entry);
   });
+}
+
+/** 这顿没按菜单吃完时，记下实际吃的那一样；按本餐蛋白+碳水估用量，锁定后联动当天其余餐与采购。 */
+export function setSingleIngredientMealIn(
+  d: HealthData,
+  now: string,
+  entry: MealEntry,
+  ingredientId: string,
+  productId?: string,
+): HealthData {
+  if (!d.profile) return d;
+  const ingredient = d.ingredients.find((i) => i.id === ingredientId);
+  if (!ingredient) return d;
+  const product = productId ? d.products.find((p) => p.id === productId) : undefined;
+  const dose = doseSingleIngredient({
+    ingredient,
+    product,
+    daily: computeTargets(d.profile, d.weightLogs),
+    mealType: entry.mealType,
+    mealSplit: d.settings.mealSplit,
+  });
+  const dish: MealDish = {
+    id: `${entry.id}_single`,
+    name: `${dose.name} ${dose.amountText}`,
+    items: [dose.item],
+    scale: 1,
+  };
+  const next = syncMealFromDishes(
+    { ...entry, kind: "home", locked: true, eatOutLevel: undefined, eatOutKcal: undefined },
+    [dish],
+  );
+  return cascadeAfterLockedMeal(upsertIn(d, "mealEntries", [next], now), now, next);
+}
+
+export async function setSingleIngredientMeal(entry: MealEntry, ingredientId: string, productId?: string) {
+  await store().update((d, now) => setSingleIngredientMealIn(d, now, entry, ingredientId, productId));
+}
+
+/** 从某日起（可选不含当日）到周期结束，库存不够做的未锁、未吃在家餐。 */
+export function shortageMealIdsAfterDate(
+  d: HealthData,
+  fromDate: string,
+  untilDate: string,
+  excludeFromDate = true,
+): Set<string> {
+  const ing = new Map(d.ingredients.map((i) => [i.id, i]));
+  const ids = new Set<string>();
+  for (const meal of d.mealEntries) {
+    if (meal.date < fromDate || meal.date > untilDate) continue;
+    if (excludeFromDate && meal.date === fromDate) continue;
+    if (meal.kind !== "home" || meal.locked || meal.eaten || meal.items.length === 0) continue;
+    if (shortagesForMeal(meal, d.inventory, d.products, d.mealEntries, ing).length > 0) ids.add(meal.id);
+  }
+  return ids;
+}
+
+/** @deprecated 使用 shortageMealIdsAfterDate */
+export function laterShortageMealIds(d: HealthData, entry: MealEntry, untilDate: string): Set<string> {
+  return shortageMealIdsAfterDate(d, entry.date, untilDate);
+}
+
+/** 缺料时，分批重排未锁餐（最多 4 轮，避免连锁缺料）。 */
+export function cascadeShortageMealsAfter(
+  d: HealthData,
+  now: string,
+  fromDate: string,
+  untilDate: string,
+  excludeFromDate = true,
+): HealthData {
+  const cycle = cycleForEntry(d, fromDate);
+  let data = d;
+  for (let round = 0; round < 4; round++) {
+    const ids = shortageMealIdsAfterDate(data, fromDate, untilDate, excludeFromDate);
+    if (ids.size === 0) break;
+    const replanFrom = [...ids].map((id) => id.slice(0, 10)).sort()[0] ?? fromDate;
+    data = planWeekIn(data, now, {
+      weekStart: cycle.weekStart,
+      untilDate: cycle.untilDate,
+      fromDate: replanFrom,
+      onlyIds: ids,
+    });
+  }
+  return data;
+}
+
+/** 锁定本餐后：重排当天其余餐 → 重算采购；后续缺料则从次日重排未锁餐。 */
+export function cascadeAfterLockedMeal(d: HealthData, now: string, entry: MealEntry): HealthData {
+  const data = rebalanceDay(d, now, entry);
+  const cycle = cycleForEntry(data, entry.date);
+  return cascadeShortageMealsAfter(data, now, entry.date, cycle.untilDate);
 }
 
 export async function toggleLock(entry: MealEntry) {
@@ -321,11 +491,13 @@ export async function setMealKind(entry: MealEntry, kind: MealEntry["kind"], eat
       eatOutLevel: kind === "eat_out" ? eatOut?.level : undefined,
       eatOutKcal: kind === "eat_out" ? eatOut?.kcal : undefined,
       items: kind === "home" ? entry.items : [],
+      dishes: kind === "home" ? entry.dishes ?? [] : [],
       recipeId: kind === "home" ? entry.recipeId : undefined,
+      customName: kind === "home" ? entry.customName : undefined,
       locked: kind === "home" ? entry.locked : false,
     };
     let data = upsertIn(d, "mealEntries", [next], now);
-    if (kind === "home" && !next.recipeId) {
+    if (kind === "home" && mealRecipeIds(next).length === 0 && next.items.length === 0) {
       data = planWeekIn(data, now, { ...cycleForEntry(data, entry.date), fromDate: entry.date, onlyIds: new Set([entry.id]) });
     }
     return rebalanceDay(data, now, entry, kind === "eat_out");
@@ -687,7 +859,7 @@ export function rescaleFutureMeals(d: HealthData, now: string): HealthData {
   const changed: MealEntry[] = [];
   for (const date of dates) {
     const day = d.mealEntries.filter((e) => e.date === date);
-    const open = day.filter((e) => !e.eaten && !e.locked && e.kind === "home" && e.recipeId);
+    const open = day.filter((e) => !e.eaten && !e.locked && e.kind === "home" && (e.dishes?.length > 0 || e.recipeId));
     if (open.length === 0) continue;
     const openIds = new Set(open.map((e) => e.id));
     const fixedKcal = dayNutrients(day.filter((e) => !openIds.has(e.id)), ing, products).kcal;
@@ -697,11 +869,25 @@ export function rescaleFutureMeals(d: HealthData, now: string): HealthData {
     const ratio = target / openKcal;
     if (Math.abs(ratio - 1) < 0.04) continue;
     for (const e of open) {
-      const recipe = recipes.get(e.recipeId!);
+      const dishes = (e.dishes?.length ? e.dishes : null)?.map((dish) => {
+        const recipe = dish.recipeId ? recipes.get(dish.recipeId) : undefined;
+        const nextScale = Math.min(2, Math.max(0.5, Math.round(dish.scale * ratio * 4) / 4));
+        if (!recipe) return { ...dish, scale: nextScale, items: dish.items.map((i) => ({ ...i, grams: i.grams * (nextScale / dish.scale) })) };
+        return { ...dish, scale: nextScale, items: scaleItems(recipe.items, nextScale) };
+      });
+      if (dishes) {
+        changed.push(syncMealFromDishes(e, dishes));
+        continue;
+      }
+      const recipe = e.recipeId ? recipes.get(e.recipeId) : undefined;
       if (!recipe) continue;
       const nextScale = Math.min(2, Math.max(0.5, Math.round(e.scale * ratio * 4) / 4));
       if (nextScale === e.scale) continue;
-      changed.push({ ...e, scale: nextScale, items: scaleItems(recipe.items, nextScale) });
+      changed.push(
+        syncMealFromDishes(e, [
+          { id: `${e.id}_dish0`, recipeId: recipe.id, name: recipe.name, items: scaleItems(recipe.items, nextScale), scale: nextScale },
+        ]),
+      );
     }
   }
   const data = changed.length > 0 ? upsertIn(d, "mealEntries", changed, now) : d;

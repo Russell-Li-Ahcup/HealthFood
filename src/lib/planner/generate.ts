@@ -6,8 +6,10 @@ import { itemsGrams, itemsNutrients, scaleItems } from "@/lib/nutrition/recipe";
 import { scaleNutrients } from "@/lib/nutrition/targets";
 import {
   mealEntryId,
+  syncMealFromDishes,
   type Ingredient,
   type InventoryItem,
+  type MealDish,
   type MealEntry,
   type MealType,
   type Mode,
@@ -17,7 +19,8 @@ import {
   type RecipeItem,
   type Settings,
 } from "@/lib/schema/data";
-import { applyMealToStock, initIngredientStock, recipeFitsStock } from "@/lib/inventory/availability";
+import { grossGrams } from "@/lib/inventory/consume";
+import { applyItemsToStock, applyMealToStock, capStockForDate, initIngredientStock, recipeFitsStock } from "@/lib/inventory/availability";
 import { lastTripOnOrBefore } from "@/lib/shopping/schedule";
 import { computeDayBudgets, eatOutKcal, eatOutNutrients } from "./eatOut";
 import { hashString, mulberry32, weightedPick } from "./random";
@@ -42,10 +45,120 @@ export interface PlanInput {
   now: string;
   /** 只重排这些餐位（换一个）；未提供时重排所有可重排的餐位。 */
   onlyIds?: Set<string>;
-  /** 每个餐位要避开的菜谱（换一个时避开当前菜）。 */
-  avoid?: Record<string, string>;
+  /** 每个餐位要避开的菜谱 id 列表（换餐时避开当前菜）。 */
+  avoid?: Record<string, string | string[]>;
   /** 本段开始日之前的在家餐（用于扣库存）。 */
   priorEntries?: MealEntry[];
+}
+
+function stockHeadroomBonus(items: RecipeItem[], stock: Map<string, number>, ing: Map<string, Ingredient>): number {
+  let headroom = 2;
+  for (const item of items) {
+    const need = grossGrams(item.grams, ing.get(item.ingredientId));
+    if (need <= 0) continue;
+    const have = stock.get(item.ingredientId) ?? 0;
+    headroom = Math.min(headroom, have / need);
+  }
+  return Math.min(1.5, headroom * 0.35);
+}
+
+/** 在已扣过旧用料的模拟库存上，能否改成新份量。 */
+function scaledItemsFitStock(
+  oldItems: RecipeItem[],
+  newItems: RecipeItem[],
+  stock: Map<string, number>,
+  ing: Map<string, Ingredient>,
+): boolean {
+  const sim = new Map(stock);
+  for (const item of oldItems) {
+    const g = grossGrams(item.grams, ing.get(item.ingredientId));
+    sim.set(item.ingredientId, (sim.get(item.ingredientId) ?? 0) + g);
+  }
+  return recipeFitsStock(newItems, sim, ing);
+}
+
+function avoidSet(avoid: PlanInput["avoid"], slotId: string): Set<string> {
+  const raw = avoid?.[slotId];
+  if (!raw) return new Set();
+  return new Set(Array.isArray(raw) ? raw : [raw]);
+}
+
+function entryRecipeIds(entry: MealEntry): string[] {
+  if (entry.dishes?.length) return entry.dishes.map((d) => d.recipeId).filter((id): id is string => Boolean(id));
+  return entry.recipeId ? [entry.recipeId] : [];
+}
+
+/** 为单餐挑选多道独立菜品，累加接近热量目标。 */
+function pickDishesForSlot(
+  pool: Recipe[],
+  target: Nutrients,
+  date: string,
+  dayItems: RecipeItem[],
+  dayProteins: Set<string>,
+  used: Set<string>,
+  stock: Map<string, number>,
+  ctx: Ctx,
+  blocked: Set<string>,
+): MealDish[] {
+  const dishes: MealDish[] = [];
+  let remainingKcal = target.kcal;
+  const localItems = [...dayItems];
+  const localProteins = new Set(dayProteins);
+  const picked = new Set<string>();
+  const slotStock = new Map(stock);
+  const maxDishes = target.kcal >= 500 ? 3 : target.kcal >= 250 ? 2 : 1;
+
+  for (let n = 0; n < maxDishes; n++) {
+    if (remainingKcal < 80 && dishes.length > 0) break;
+    let candidates = pool.filter((r) => !blocked.has(r.id) && !picked.has(r.id) && !used.has(r.id));
+    if (candidates.length === 0) candidates = pool.filter((r) => !blocked.has(r.id) && !picked.has(r.id));
+    if (candidates.length === 0) break;
+
+    const dishTargetKcal = dishes.length === 0 ? remainingKcal * (maxDishes > 1 ? 0.65 : 1) : remainingKcal;
+    const stocked = candidates.filter((r) => {
+      const scale = bestScale(ctx.baseNutrients.get(r.id)!.kcal, dishTargetKcal);
+      return recipeFitsStock(scaleItems(r.items, scale), slotStock, ctx.ing);
+    });
+    if (stocked.length > 0) {
+      candidates = stocked;
+    } else if (ctx.enforceStock) {
+      break;
+    }
+
+    const dishTarget = scaleNutrients(target, target.kcal > 0 ? dishTargetKcal / target.kcal : 1);
+    const scored = candidates
+      .map((r) => {
+        const scale = bestScale(ctx.baseNutrients.get(r.id)!.kcal, dishTargetKcal);
+        const items = scaleItems(r.items, scale);
+        return {
+          item: { recipe: r, scale },
+          score: scoreCandidate(r, scale, dishTarget, date, localItems, localProteins, ctx) + stockHeadroomBonus(items, slotStock, ctx.ing),
+        };
+      })
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 5);
+    if (scored.length === 0) break;
+    const pick = weightedPick(scored, ctx.rand);
+    const items = scaleItems(pick.recipe.items, pick.scale);
+    dishes.push({
+      id: `${date}_${pick.recipe.id}_${n}`,
+      recipeId: pick.recipe.id,
+      name: pick.recipe.name,
+      items,
+      scale: pick.scale,
+    });
+    picked.add(pick.recipe.id);
+    used.add(pick.recipe.id);
+    items.forEach((i) => {
+      localItems.push(i);
+      ctx.usedIngredients.add(i.ingredientId);
+    });
+    applyItemsToStock(slotStock, items, ctx.ing);
+    const p = mainProtein(items, ctx.ing);
+    if (p) localProteins.add(p);
+    remainingKcal -= itemsNutrients(items, ctx.ing, ctx.products).kcal;
+  }
+  return dishes;
 }
 
 const PROTEIN_CATS = new Set(["meat", "seafood", "egg", "bean"]);
@@ -89,6 +202,8 @@ interface Ctx {
   ing: Map<string, Ingredient>;
   products?: Map<string, Product>;
   rand: () => number;
+  /** 有任一可用库存时，只推荐当前模拟库存够做的菜。 */
+  enforceStock: boolean;
   /** date -> recipeIds used */
   usedByDate: Map<string, Set<string>>;
   usedIngredients: Set<string>;
@@ -183,17 +298,25 @@ export function generateWeek(input: PlanInput): MealEntry[] {
   const ing = new Map(input.ingredients.map((i) => [i.id, i]));
   const products = input.products?.length ? new Map(input.products.map((p) => [p.id, p])) : undefined;
   const excluded = new Set(input.settings.dietTags);
-  const recipes = input.recipes.filter((r) => r.items.length > 0 && r.items.every((i) => ing.has(i.ingredientId) && !excluded.has(i.ingredientId)));
+  // 永不使用「A + B」套餐名；旧预置若仍留在本地也会被排除。
+  const recipes = input.recipes.filter(
+    (r) =>
+      r.items.length > 0 &&
+      !r.name.includes("+") &&
+      r.items.every((i) => ing.has(i.ingredientId) && !excluded.has(i.ingredientId)),
+  );
   const productList = input.products ?? [];
   const stock = initIngredientStock(input.inventory, productList, input.weekStart);
   for (const e of [...(input.priorEntries ?? []), ...input.existing]) {
     if (e.kind === "home" && e.items.length > 0 && e.date < input.fromDate) applyMealToStock(stock, e, ing);
   }
+  const enforceStock = input.inventory.some((i) => i.status === "active" && i.quantityG > 0);
   const ctx: Ctx = {
     input,
     ing,
     products,
     rand: mulberry32(input.seed ^ hashString(input.weekStart)),
+    enforceStock,
     usedByDate: new Map(),
     usedIngredients: new Set(),
     baseNutrients: new Map(recipes.map((r) => [r.id, itemsNutrients(r.items, ing)])),
@@ -206,13 +329,16 @@ export function generateWeek(input: PlanInput): MealEntry[] {
   const result: MealEntry[] = [];
 
   for (const e of input.existing) {
-    if (e.date < input.weekStart && e.kind === "home" && e.recipeId) {
+    if (e.date < input.weekStart && e.kind === "home") {
+      const ids = entryRecipeIds(e);
+      if (ids.length === 0) continue;
       if (!ctx.usedByDate.has(e.date)) ctx.usedByDate.set(e.date, new Set());
-      ctx.usedByDate.get(e.date)!.add(e.recipeId);
+      for (const id of ids) ctx.usedByDate.get(e.date)!.add(id);
     }
   }
 
   for (const date of dates) {
+    capStockForDate(stock, input.inventory, productList, date);
     const budget = budgets.get(date)!;
     const dayItems: RecipeItem[] = [];
     const dayProteins = new Set<string>();
@@ -234,7 +360,7 @@ export function generateWeek(input: PlanInput): MealEntry[] {
       if (!s.regenerable && s.prev?.kind === "home") {
         fixedKcal += entryNutrients(s.prev, ctx).kcal;
         s.prev.items.forEach((i) => dayItems.push(i));
-        if (s.prev.recipeId) used.add(s.prev.recipeId);
+        for (const id of entryRecipeIds(s.prev)) used.add(id);
         const p = mainProtein(s.prev.items, ing);
         if (p) dayProteins.add(p);
       } else if (s.regenerable) {
@@ -256,64 +382,72 @@ export function generateWeek(input: PlanInput): MealEntry[] {
       const share = regenShare > 0 ? (split[s.meal] ?? 0) / regenShare : 0;
       const target = scaleNutrients(input.daily, dayRatio * share);
       const type = recipeMealType(s.meal);
-      let pool = recipes.filter((r) => r.mealTypes.includes(type) && r.id !== input.avoid?.[s.id]);
+      const blocked = avoidSet(input.avoid, s.id);
+      let pool = recipes.filter((r) => r.mealTypes.includes(type));
       const feasible = pool.filter((r) => isFeasible(r, date, ctx));
       if (feasible.length > 0) pool = feasible;
-      const stocked = pool.filter((r) => {
-        const scale = bestScale(ctx.baseNutrients.get(r.id)!.kcal, target.kcal);
-        return recipeFitsStock(scaleItems(r.items, scale), stock, ing);
-      });
-      if (stocked.length > 0) pool = stocked;
-      if (pool.length === 0) {
-        dayEntries.push({ id: s.id, date, mealType: s.meal, kind: "home", scale: 1, locked: false, eaten: false, items: [], updatedAt: input.now });
+      const dishes = pickDishesForSlot(pool, target, date, dayItems, dayProteins, used, stock, ctx, blocked);
+      if (dishes.length === 0) {
+        dayEntries.push({
+          id: s.id,
+          date,
+          mealType: s.meal,
+          kind: "home",
+          scale: 1,
+          locked: false,
+          eaten: false,
+          items: [],
+          dishes: [],
+          updatedAt: input.now,
+        });
         continue;
       }
-      const scored = pool
-        .map((r) => {
-          const scale = bestScale(ctx.baseNutrients.get(r.id)!.kcal, target.kcal);
-          return { item: { recipe: r, scale }, score: scoreCandidate(r, scale, target, date, dayItems, dayProteins, ctx) };
-        })
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 5);
-      const pick = weightedPick(scored, ctx.rand);
-      const items = scaleItems(pick.recipe.items, pick.scale);
-      items.forEach((i) => {
-        dayItems.push(i);
-        ctx.usedIngredients.add(i.ingredientId);
+      dishes.forEach((d) => {
+        d.items.forEach((i) => dayItems.push(i));
+        const p = mainProtein(d.items, ing);
+        if (p) dayProteins.add(p);
       });
-      used.add(pick.recipe.id);
-      const p = mainProtein(items, ing);
-      if (p) dayProteins.add(p);
-      const placed: MealEntry = {
-        id: s.id,
-        date,
-        mealType: s.meal,
-        kind: "home",
-        recipeId: pick.recipe.id,
-        scale: pick.scale,
-        locked: false,
-        eaten: false,
-        items,
-        updatedAt: input.now,
-      };
+      const placed = syncMealFromDishes(
+        {
+          id: s.id,
+          date,
+          mealType: s.meal,
+          kind: "home",
+          locked: false,
+          eaten: false,
+          updatedAt: input.now,
+        },
+        dishes,
+      );
       dayEntries.push(placed);
       applyMealToStock(stock, placed, ing);
     }
 
-    // Day-level correction: nudge the last regenerated meal if the day is off by more than 10%.
-    const regenerated = dayEntries.filter((e) => slots.find((s) => s.id === e.id)?.regenerable && e.recipeId);
+    // Day-level correction: nudge the last dish of the last regenerated meal if off by >10%.
+    const regenerated = dayEntries.filter((e) => slots.find((s) => s.id === e.id)?.regenerable && e.dishes.length > 0);
     if (regenerated.length > 0 && budget.homeKcal > 0) {
       const dayKcal = dayEntries.reduce((s, e) => s + (e.kind === "home" ? entryNutrients(e, ctx).kcal : eatOutKcal(e)), 0);
       const targetDay = budget.homeKcal + budget.eatOutKcal;
       const diff = targetDay - dayKcal;
       if (Math.abs(diff) / targetDay > 0.1) {
         const last = regenerated[regenerated.length - 1];
-        const base = ctx.baseNutrients.get(last.recipeId!)!.kcal;
-        const scale = Math.min(2, Math.max(0.5, Math.round((last.scale + diff / base) * 4) / 4));
-        if (scale !== last.scale) {
-          const recipe = recipes.find((r) => r.id === last.recipeId)!;
-          last.scale = scale;
-          last.items = scaleItems(recipe.items, scale);
+        const lastDish = last.dishes[last.dishes.length - 1];
+        const recipe = lastDish.recipeId ? recipes.find((r) => r.id === lastDish.recipeId) : undefined;
+        if (recipe) {
+          const base = ctx.baseNutrients.get(recipe.id)!.kcal;
+          const scale = Math.min(2, Math.max(0.5, Math.round((lastDish.scale + diff / base) * 4) / 4));
+          const newItems = scaleItems(recipe.items, scale);
+          if (scale !== lastDish.scale && scaledItemsFitStock(lastDish.items, newItems, stock, ing)) {
+            const prevItems = lastDish.items;
+            lastDish.scale = scale;
+            lastDish.items = newItems;
+            Object.assign(last, syncMealFromDishes(last, last.dishes));
+            for (const item of prevItems) {
+              const g = grossGrams(item.grams, ing.get(item.ingredientId));
+              stock.set(item.ingredientId, (stock.get(item.ingredientId) ?? 0) + g);
+            }
+            applyItemsToStock(stock, newItems, ing);
+          }
         }
       }
     }

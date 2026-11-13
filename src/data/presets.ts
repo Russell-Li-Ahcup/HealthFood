@@ -7,6 +7,7 @@ type Row = [string, string, Category, number, number, number, number, number, nu
 const INGREDIENTS: Row[] = [
   ["chicken_breast", "鸡胸肉", "meat", 133, 24.6, 1.9, 2.5, 0, 1, "g", 1, 250, 12, "fridge", 2, 90],
   ["chicken_leg", "鸡腿", "meat", 181, 16, 13, 0, 0, 0.7, "个", 200, 0, 5, "fridge", 2, 90],
+  ["chicken_wing", "鸡翅", "meat", 194, 17.4, 11.8, 4.6, 0, 0.69, "个", 50, 0, 2, "fridge", 2, 90],
   ["pork_loin", "猪里脊", "meat", 155, 20.2, 7.9, 0.7, 0, 1, "g", 1, 250, 18, "fridge", 2, 90],
   ["pork_belly", "猪五花肉", "meat", 349, 13.6, 30.6, 0, 0, 1, "g", 1, 250, 16, "fridge", 3, 90],
   ["pork_mince", "猪肉末", "meat", 263, 16, 21, 1, 0, 1, "g", 1, 200, 15, "fridge", 1, 60],
@@ -56,50 +57,75 @@ const INGREDIENTS: Row[] = [
   ["mixed_nuts", "混合坚果", "nut", 607, 20, 52, 20, 8, 1, "袋", 500, 0, 40, "room", 120],
   ["peanut_butter", "花生酱", "nut", 600, 25, 50, 20, 6, 1, "瓶", 340, 0, 18, "room", 180],
   ["oil", "食用油", "oil", 899, 0, 99.9, 0, 0, 1, "瓶", 1800, 0, 60, "room", 365],
+  ["cola", "可乐", "condiment", 43, 0, 0, 10.6, 0, 1, "瓶", 330, 0, 3, "room", 365],
 ];
 
 type RecipeRow = [string, string, Recipe["mealTypes"], string[], number, [string, number][]];
 const LD: Recipe["mealTypes"] = ["lunch", "dinner"];
+const B: Recipe["mealTypes"] = ["breakfast"];
+const S: Recipe["mealTypes"] = ["snack"];
+const ALL_MEALS: Recipe["mealTypes"] = ["breakfast", "lunch", "dinner", "snack"];
 
+/** 全部为独立菜品，不含「A + B」套餐。排餐时一餐可组合多道。 */
 const RECIPES: RecipeRow[] = [
-  ["oat_banana_bowl", "燕麦牛奶香蕉碗", ["breakfast"], ["增重友好", "高纤维"], 5, [["oats", 50], ["milk", 250], ["banana", 100]]],
-  ["egg_sandwich", "鸡蛋全麦三明治", ["breakfast"], ["增重友好"], 10, [["wholewheat_bread", 80], ["egg", 100], ["lettuce", 30], ["tomato", 50], ["cheese", 20]]],
-  ["sweet_potato_breakfast", "蒸红薯 + 鸡蛋 + 牛奶", ["breakfast"], ["清淡", "高纤维"], 15, [["sweet_potato", 200], ["egg", 50], ["milk", 250]]],
+  // —— 主食 / 配主食 ——
+  ["steamed_rice", "米饭", LD, [], 20, [["rice", 100]]],
+  ["brown_rice_bowl", "糙米饭", LD, ["高纤维"], 25, [["brown_rice", 100]]],
+  ["mantou_plain", "馒头", ["breakfast", "lunch", "dinner"], ["清淡"], 0, [["mantou", 100]]],
+  ["steamed_sweet_potato", "蒸红薯", ALL_MEALS, ["清淡", "高纤维"], 20, [["sweet_potato", 200]]],
+  ["boiled_corn", "煮玉米", ALL_MEALS, ["高纤维"], 15, [["corn", 150]]],
+  ["milk_glass", "牛奶", ["breakfast", "snack"], ["增重友好"], 0, [["milk", 250]]],
+  ["milk_powder_drink", "奶粉冲饮", S, ["增重友好"], 2, [["milk_powder", 40]]],
+
+  // —— 早餐菜 ——
+  ["oat_banana_bowl", "燕麦牛奶香蕉碗", B, ["增重友好", "高纤维"], 5, [["oats", 50], ["milk", 250], ["banana", 100]]],
+  ["egg_sandwich", "鸡蛋全麦三明治", B, ["增重友好"], 10, [["wholewheat_bread", 80], ["egg", 100], ["lettuce", 30], ["tomato", 50], ["cheese", 20]]],
   ["spinach_egg_noodle", "菠菜鸡蛋面", ["breakfast", "lunch"], ["清淡"], 10, [["noodles", 80], ["egg", 50], ["spinach", 100], ["oil", 5]]],
-  ["yogurt_oat_cup", "酸奶燕麦蓝莓杯", ["breakfast"], ["高纤维"], 3, [["yogurt", 200], ["oats", 40], ["blueberry", 60], ["mixed_nuts", 15]]],
-  ["mantou_egg", "馒头 + 煮鸡蛋 + 拍黄瓜", ["breakfast"], ["清淡"], 10, [["mantou", 100], ["egg", 100], ["cucumber", 100]]],
-  ["pb_banana_toast", "花生酱香蕉吐司 + 牛奶", ["breakfast"], ["增重友好"], 5, [["wholewheat_bread", 80], ["peanut_butter", 30], ["banana", 100], ["milk", 250]]],
-  ["tomato_egg", "番茄炒蛋 + 米饭", LD, ["清淡"], 15, [["tomato", 200], ["egg", 100], ["rice", 100], ["oil", 10]]],
-  ["chicken_broccoli", "西兰花炒鸡胸 + 糙米饭", LD, ["高纤维"], 20, [["chicken_breast", 150], ["broccoli", 200], ["brown_rice", 100], ["oil", 10]]],
-  ["beef_potato_stew", "土豆炖牛腱 + 米饭", LD, ["增重友好"], 60, [["beef_shank", 150], ["potato", 200], ["carrot", 80], ["rice", 100], ["oil", 10]]],
-  ["steamed_bass", "清蒸鲈鱼 + 炒上海青 + 米饭", LD, ["清淡"], 25, [["sea_bass", 150], ["bok_choy", 200], ["rice", 80], ["oil", 5]]],
-  ["pepper_pork", "青椒肉丝 + 米饭", LD, [], 15, [["pork_loin", 120], ["green_pepper", 150], ["rice", 100], ["oil", 12]]],
-  ["braised_pork", "红烧肉 + 醋溜白菜 + 米饭", LD, ["增重友好"], 60, [["pork_belly", 120], ["napa_cabbage", 200], ["rice", 120], ["oil", 8]]],
-  ["salmon_zucchini", "香煎三文鱼 + 西葫芦 + 红薯", LD, ["增重友好", "高纤维"], 20, [["salmon", 150], ["zucchini", 200], ["sweet_potato", 200], ["oil", 8]]],
-  ["shrimp_broccoli", "虾仁炒西兰花 + 米饭", LD, ["清淡"], 15, [["shrimp", 150], ["broccoli", 200], ["rice", 90], ["oil", 8]]],
-  ["mapo_tofu", "麻婆豆腐 + 米饭", LD, [], 20, [["tofu", 250], ["pork_mince", 50], ["rice", 100], ["oil", 12]]],
-  ["chicken_leg_potato", "鸡腿焖土豆 + 米饭", LD, ["增重友好"], 40, [["chicken_leg", 140], ["potato", 150], ["carrot", 50], ["rice", 120], ["oil", 10]]],
-  ["tomato_beef", "番茄牛肉 + 蒜蓉菠菜 + 米饭", LD, [], 30, [["beef_lean", 120], ["tomato", 150], ["spinach", 150], ["rice", 100], ["oil", 12]]],
-  ["eggplant_mince", "肉末茄子 + 米饭", LD, ["增重友好"], 20, [["eggplant", 250], ["pork_mince", 70], ["rice", 110], ["oil", 15]]],
-  ["chicken_congee", "香菇鸡肉粥 + 炒青菜", LD, ["清淡"], 40, [["rice", 60], ["chicken_breast", 100], ["mushroom", 80], ["bok_choy", 200], ["oil", 6]]],
-  ["onion_lamb", "洋葱炒羊肉 + 米饭", LD, ["增重友好"], 15, [["lamb", 130], ["onion", 150], ["rice", 110], ["oil", 12]]],
-  ["fried_hairtail", "香煎带鱼 + 凉拌黄瓜 + 米饭", LD, [], 20, [["hairtail", 150], ["cucumber", 150], ["rice", 100], ["oil", 10]]],
-  ["sprout_pork", "豆芽炒肉丝 + 米饭", LD, [], 15, [["bean_sprout", 200], ["pork_loin", 100], ["rice", 100], ["oil", 10]]],
-  ["celery_beef", "芹菜炒牛肉 + 糙米饭", LD, ["高纤维"], 15, [["beef_lean", 120], ["celery", 200], ["brown_rice", 90], ["oil", 10]]],
+  ["yogurt_oat_cup", "酸奶燕麦蓝莓杯", B, ["高纤维"], 3, [["yogurt", 200], ["oats", 40], ["blueberry", 60], ["mixed_nuts", 15]]],
+  ["boiled_egg", "煮鸡蛋", ALL_MEALS, ["清淡"], 10, [["egg", 100]]],
+  ["smashed_cucumber", "拍黄瓜", ALL_MEALS, ["清淡"], 5, [["cucumber", 100], ["oil", 3]]],
+  ["pb_banana_toast", "花生酱香蕉吐司", B, ["增重友好"], 5, [["wholewheat_bread", 80], ["peanut_butter", 30], ["banana", 100]]],
+
+  // —— 午晚主菜 ——
+  ["tomato_egg", "番茄炒蛋", LD, ["清淡"], 15, [["tomato", 200], ["egg", 100], ["oil", 10]]],
+  ["chicken_broccoli", "西兰花炒鸡胸", LD, ["高纤维"], 20, [["chicken_breast", 150], ["broccoli", 200], ["oil", 10]]],
+  ["cola_chicken_wing", "可乐鸡翅", LD, ["增重友好"], 30, [["chicken_wing", 250], ["cola", 200], ["oil", 5]]],
+  ["beef_potato_stew", "土豆炖牛腱", LD, ["增重友好"], 60, [["beef_shank", 150], ["potato", 200], ["carrot", 80], ["oil", 10]]],
+  ["steamed_bass", "清蒸鲈鱼", LD, ["清淡"], 25, [["sea_bass", 150], ["oil", 5]]],
+  ["stir_bok_choy", "炒上海青", LD, ["清淡"], 8, [["bok_choy", 200], ["oil", 5]]],
+  ["pepper_pork", "青椒肉丝", LD, [], 15, [["pork_loin", 120], ["green_pepper", 150], ["oil", 12]]],
+  ["braised_pork", "红烧肉", LD, ["增重友好"], 60, [["pork_belly", 120], ["oil", 8]]],
+  ["vinegar_cabbage", "醋溜白菜", LD, ["清淡"], 10, [["napa_cabbage", 200], ["oil", 8]]],
+  ["pan_salmon", "香煎三文鱼", LD, ["增重友好"], 15, [["salmon", 150], ["oil", 8]]],
+  ["stir_zucchini", "清炒西葫芦", LD, ["清淡", "高纤维"], 10, [["zucchini", 200], ["oil", 5]]],
+  ["shrimp_broccoli", "虾仁炒西兰花", LD, ["清淡"], 15, [["shrimp", 150], ["broccoli", 200], ["oil", 8]]],
+  ["mapo_tofu", "麻婆豆腐", LD, [], 20, [["tofu", 250], ["pork_mince", 50], ["oil", 12]]],
+  ["chicken_leg_potato", "鸡腿焖土豆", LD, ["增重友好"], 40, [["chicken_leg", 140], ["potato", 150], ["carrot", 50], ["oil", 10]]],
+  ["tomato_beef", "番茄牛肉", LD, [], 30, [["beef_lean", 120], ["tomato", 150], ["oil", 12]]],
+  ["garlic_spinach", "蒜蓉菠菜", LD, ["清淡"], 8, [["spinach", 150], ["oil", 6]]],
+  ["eggplant_mince", "肉末茄子", LD, ["增重友好"], 20, [["eggplant", 250], ["pork_mince", 70], ["oil", 15]]],
+  ["chicken_congee", "香菇鸡肉粥", LD, ["清淡"], 40, [["rice", 60], ["chicken_breast", 100], ["mushroom", 80], ["oil", 6]]],
+  ["onion_lamb", "洋葱炒羊肉", LD, ["增重友好"], 15, [["lamb", 130], ["onion", 150], ["oil", 12]]],
+  ["fried_hairtail", "香煎带鱼", LD, [], 20, [["hairtail", 150], ["oil", 10]]],
+  ["sprout_pork", "豆芽炒肉丝", LD, [], 15, [["bean_sprout", 200], ["pork_loin", 100], ["oil", 10]]],
+  ["celery_beef", "芹菜炒牛肉", LD, ["高纤维"], 15, [["beef_lean", 120], ["celery", 200], ["oil", 10]]],
   ["egg_fried_rice", "什锦蛋炒饭", LD, ["增重友好"], 15, [["rice", 120], ["egg", 100], ["carrot", 50], ["corn", 50], ["green_pepper", 50], ["oil", 12]]],
-  ["pumpkin_chicken", "南瓜毛豆鸡丁 + 米饭", LD, ["高纤维"], 20, [["chicken_breast", 120], ["pumpkin", 150], ["edamame", 60], ["rice", 90], ["oil", 10]]],
+  ["pumpkin_chicken", "南瓜毛豆鸡丁", LD, ["高纤维"], 20, [["chicken_breast", 120], ["pumpkin", 150], ["edamame", 60], ["oil", 10]]],
   ["beef_noodle", "牛肉面", LD, ["增重友好"], 20, [["noodles", 120], ["beef_shank", 100], ["bok_choy", 150]]],
   ["chicken_salad", "鸡胸肉玉米沙拉", LD, ["清淡", "高纤维"], 15, [["chicken_breast", 150], ["lettuce", 150], ["tomato", 100], ["cucumber", 100], ["corn", 150], ["oil", 8]]],
-  ["tofu_cabbage_soup", "豆腐白菜汤 + 馒头 + 鸡蛋", LD, ["清淡"], 20, [["tofu", 150], ["napa_cabbage", 200], ["mantou", 100], ["egg", 50]]],
-  ["shrimp_zucchini", "西葫芦炒虾仁 + 蒸红薯", LD, ["清淡"], 15, [["shrimp", 120], ["zucchini", 250], ["sweet_potato", 200], ["oil", 8]]],
-  ["snack_banana_milk", "香蕉 + 牛奶", ["snack"], ["增重友好"], 0, [["banana", 120], ["milk", 250]]],
-  ["snack_nuts_yogurt", "坚果酸奶", ["snack"], ["增重友好"], 0, [["mixed_nuts", 30], ["yogurt", 150]]],
-  ["snack_apple_nuts", "苹果 + 坚果", ["snack"], ["高纤维"], 0, [["apple", 200], ["mixed_nuts", 15]]],
-  ["snack_milk_powder", "奶粉冲饮 + 全麦面包", ["snack"], ["增重友好"], 2, [["milk_powder", 40], ["wholewheat_bread", 60]]],
-  ["snack_egg_orange", "煮鸡蛋 + 橙子", ["snack"], ["清淡"], 10, [["egg", 100], ["orange", 200]]],
-  ["snack_blueberry_yogurt", "蓝莓酸奶", ["snack"], ["清淡"], 0, [["yogurt", 200], ["blueberry", 80]]],
-  ["snack_pb_toast", "花生酱吐司", ["snack"], ["增重友好"], 3, [["wholewheat_bread", 60], ["peanut_butter", 25]]],
-  ["snack_cheese_corn", "奶酪 + 煮玉米", ["snack"], [], 15, [["cheese", 20], ["corn", 150]]],
+  ["tofu_cabbage_soup", "豆腐白菜汤", LD, ["清淡"], 20, [["tofu", 150], ["napa_cabbage", 200]]],
+  ["shrimp_zucchini", "西葫芦炒虾仁", LD, ["清淡"], 15, [["shrimp", 120], ["zucchini", 250], ["oil", 8]]],
+
+  // —— 加餐 ——
+  ["snack_banana", "香蕉", S, ["增重友好"], 0, [["banana", 120]]],
+  ["snack_nuts_yogurt", "坚果酸奶", S, ["增重友好"], 0, [["mixed_nuts", 30], ["yogurt", 150]]],
+  ["snack_apple", "苹果", S, ["高纤维"], 0, [["apple", 200]]],
+  ["snack_nuts", "坚果一小把", S, ["增重友好"], 0, [["mixed_nuts", 15]]],
+  ["snack_bread", "全麦面包", S, ["增重友好"], 0, [["wholewheat_bread", 60]]],
+  ["snack_orange", "橙子", S, ["清淡"], 0, [["orange", 200]]],
+  ["snack_blueberry_yogurt", "蓝莓酸奶", S, ["清淡"], 0, [["yogurt", 200], ["blueberry", 80]]],
+  ["snack_pb_toast", "花生酱吐司", S, ["增重友好"], 3, [["wholewheat_bread", 60], ["peanut_butter", 25]]],
+  ["snack_cheese", "奶酪片", S, [], 0, [["cheese", 20]]],
 ];
 
 export const presetIngredientId = (key: string) => `p-${key}`;

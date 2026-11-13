@@ -1,21 +1,27 @@
 "use client";
 
 import Link from "next/link";
-import { ChevronLeft, ChevronRight, Info, Shuffle, ShoppingCart, Sparkles, BookOpen } from "lucide-react";
-import { useMemo, useState } from "react";
+import { ChevronLeft, ChevronRight, Info, RefreshCw, Shuffle, ShoppingCart, Sparkles, BookOpen } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { MealCell } from "@/components/meal-cell";
 import { BmiModeHint } from "@/components/mode-switch";
 import { Button, Card, cn, Empty, PageTitle, Progress } from "@/components/ui";
-import { effectiveTripDates, generatePlan } from "@/lib/actions";
-import { formatDay, isoWeekday, todayKey, WEEKDAY_LABEL, weekStartOf } from "@/lib/dates";
+import { effectiveTripDates, generatePlan, replanDay } from "@/lib/actions";
+import { formatDay, formatDayWeek, isoWeekday, todayKey, WEEKDAY_LABEL, weekStartOf } from "@/lib/dates";
 import { fmt, useTargets } from "@/lib/hooks";
 import { formatMealTimeLabel } from "@/lib/nutrition/meal-times";
 import { MEALS_FOR_COUNT, MODE_CONFIG } from "@/lib/nutrition/modes";
-import { MEAL_LABEL } from "@/lib/schema/data";
+import { MEAL_LABEL, isUserPlannedMeal } from "@/lib/schema/data";
 import { useCycleView } from "@/lib/plan-view";
 import { cycleContaining, shoppingCycle } from "@/lib/shopping/schedule";
-import { isUserPlannedMeal } from "@/lib/schema/data";
 import { useDataStore } from "@/lib/store/data-store";
+
+function defaultDayIndex(dates: string[], today: string): number {
+  if (dates.length === 0) return 0;
+  if (dates.includes(today)) return dates.indexOf(today);
+  const future = dates.findIndex((d) => d >= today);
+  return future >= 0 ? future : dates.length - 1;
+}
 
 export default function PlanPage() {
   const mode = useDataStore((s) => s.data.profile?.mode ?? "maintain");
@@ -43,13 +49,25 @@ export default function PlanPage() {
   const start = cycles[Math.min(idx, cycles.length - 1)] ?? today;
   const cycle = shoppingCycle(tripDates, start);
   const { days, tripDates: viewTrips, hasPlan, length } = useCycleView(cycle.start, cycle.end);
+  const cycleDates = useMemo(() => days.map((d) => d.date), [days]);
+  const [dayIdx, setDayIdx] = useState(0);
+  useEffect(() => {
+    setDayIdx(defaultDayIndex(cycleDates, today));
+  }, [cycle.start, cycle.end, cycleDates, today]);
+  const day = days[Math.min(dayIdx, Math.max(days.length - 1, 0))];
   const recipes = useDataStore((s) => s.data.recipes);
   const recipeMap = useMemo(() => new Map(recipes.map((r) => [r.id, r])), [recipes]);
   const userMealCount = useMemo(
-    () => days.reduce((n, d) => n + d.entries.filter((e) => isUserPlannedMeal(e, e.recipeId ? recipeMap.get(e.recipeId) : undefined)).length, 0),
+    () => days.reduce((n, d) => n + d.entries.filter((e) => isUserPlannedMeal(e, e.recipeId ? recipeMap.get(e.recipeId) : undefined, recipeMap)).length, 0),
     [days, recipeMap],
   );
   const [busy, setBusy] = useState(false);
+  const [dayBusy, setDayBusy] = useState(false);
+
+  const replannableCount = useMemo(() => {
+    if (!day) return 0;
+    return day.entries.filter((e) => e.kind === "home" && !e.locked && !e.eaten).length;
+  }, [day]);
 
   const regenerate = async (reseed: boolean) => {
     setBusy(true);
@@ -57,6 +75,16 @@ export default function PlanPage() {
       await generatePlan(reseed, cycle.start);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const replanThisDay = async () => {
+    if (!day || replannableCount === 0) return;
+    setDayBusy(true);
+    try {
+      await replanDay(day.date);
+    } finally {
+      setDayBusy(false);
     }
   };
 
@@ -69,20 +97,25 @@ export default function PlanPage() {
         subtitle={
           targets && (
             <>
-              参考每日 {fmt(targets.kcal)} 千卡 / 蛋白 {targets.proteinG} g · 本段 {length} 天；突出「我的」菜单，推荐菜仅作营养占位
+              参考每日 {fmt(targets.kcal)} 千卡 / 蛋白 {targets.proteinG} g · 本段 {length} 天；一次只看一天，可逐日翻页
             </>
           )
         }
         action={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <div className="flex items-center rounded-xl bg-white ring-1 ring-gray-200">
-              <button className="p-2 text-gray-500 hover:text-gray-800" disabled={idx <= 0} onClick={() => setIdx((i) => i - 1)} aria-label="上一段">
+              <button className="p-2 text-gray-500 hover:text-gray-800" disabled={idx <= 0} onClick={() => setIdx((i) => i - 1)} aria-label="上一采购段">
                 <ChevronLeft size={18} />
               </button>
               <button className="px-2 text-sm font-medium" onClick={() => setIdx(0)}>
                 {formatDay(cycle.start)} – {formatDay(cycle.end)}
               </button>
-              <button className="p-2 text-gray-500 hover:text-gray-800" disabled={idx >= cycles.length - 1} onClick={() => setIdx((i) => i + 1)} aria-label="下一段">
+              <button
+                className="p-2 text-gray-500 hover:text-gray-800"
+                disabled={idx >= cycles.length - 1}
+                onClick={() => setIdx((i) => i + 1)}
+                aria-label="下一采购段"
+              >
                 <ChevronRight size={18} />
               </button>
             </div>
@@ -93,7 +126,7 @@ export default function PlanPage() {
             </Link>
             <Button variant="ghost" onClick={() => regenerate(hasPlan)} disabled={busy} className="text-gray-500">
               {hasPlan ? <Shuffle size={16} /> : <Sparkles size={16} />}
-              {busy ? "生成中…" : hasPlan ? "重填推荐占位" : `自动占位 ${length} 天`}
+              {busy ? "生成中…" : hasPlan ? "重填整段推荐" : `自动占位 ${length} 天`}
             </Button>
           </div>
         }
@@ -101,7 +134,7 @@ export default function PlanPage() {
       <BmiModeHint />
       {hasPlan && userMealCount > 0 ? (
         <p className="rounded-xl bg-brand-50/80 px-3 py-2 text-xs text-brand-800 ring-1 ring-brand-100">
-          已安排 {userMealCount} 餐「我的」菜单；灰色/琥珀格为系统推荐占位，琥珀表示库存不够，点「换一个」优先换有库存的菜。
+          已安排 {userMealCount} 餐「我的」菜单；灰色/琥珀格为系统推荐占位，琥珀表示库存不够，也可点「换一组」单餐调整。
         </p>
       ) : (
         <p className="rounded-xl bg-white px-3 py-2 text-xs text-gray-500 ring-1 ring-gray-100">
@@ -119,7 +152,7 @@ export default function PlanPage() {
         >
           还没有安排。可先指定「我的菜单」，或用推荐菜谱自动占位 {length} 天再去采购页算要买多少。
         </Empty>
-      ) : (
+      ) : !day ? null : (
         <>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-500">
             <span className="flex items-center gap-1">
@@ -127,48 +160,101 @@ export default function PlanPage() {
             </span>
             <span className="text-gray-400">建议用餐：{mealScheduleHint}</span>
           </div>
-          <div className={cn("grid gap-3", length <= 2 ? "max-w-xl md:grid-cols-1" : length <= 4 ? "md:grid-cols-2 xl:grid-cols-4" : "md:grid-cols-2 xl:grid-cols-7")}>
-            {days.map((d) => {
-              const isToday = d.date === today;
-              return (
-                <Card key={d.date} className={cn("!p-3", isToday && "ring-2 ring-brand-400")}>
-                  <div className="mb-2 flex items-center justify-between">
-                    <div>
-                      <span className={cn("text-sm font-semibold", isToday ? "text-brand-700" : "text-gray-800")}>{WEEKDAY_LABEL[isoWeekday(d.date)]}</span>
-                      <span className="ml-1 text-xs text-gray-400">{formatDay(d.date)}</span>
-                    </div>
-                    {d.isTrip && (
-                      <span className="flex items-center gap-0.5 rounded-full bg-brand-50 px-1.5 py-0.5 text-[10px] font-medium text-brand-700" title="采购日">
-                        <ShoppingCart size={11} /> 采购
-                      </span>
-                    )}
-                  </div>
-                  <div className="space-y-1.5">
-                    {d.entries.map((e) => (
-                      <MealCell key={e.id} entry={e} tripDates={viewTrips} planMode />
-                    ))}
-                  </div>
-                  <div className="mt-3 space-y-1">
-                    <div className="flex justify-between text-[11px] text-gray-500">
-                      <span>{fmt(d.total.kcal)} 千卡</span>
-                      <span>目标 {fmt(d.targetKcal)}</span>
-                    </div>
-                    <Progress value={d.total.kcal} max={d.targetKcal} />
-                    <div className="flex justify-between text-[11px] text-gray-400">
-                      <span>蛋白 {fmt(d.total.proteinG)}g</span>
-                      <span>脂肪 {fmt(d.total.fatG)}g</span>
-                      <span>碳水 {fmt(d.total.carbG)}g</span>
-                    </div>
-                    {d.budget.notes.map((n) => (
-                      <p key={n} className="text-[11px] leading-snug text-sky-600">
-                        {n}
-                      </p>
-                    ))}
-                  </div>
-                </Card>
-              );
-            })}
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center rounded-xl bg-white ring-1 ring-gray-200">
+              <button
+                type="button"
+                className="p-2 text-gray-500 hover:text-gray-800 disabled:opacity-40"
+                disabled={dayIdx <= 0}
+                onClick={() => setDayIdx((i) => i - 1)}
+                aria-label="前一天"
+              >
+                <ChevronLeft size={18} />
+              </button>
+              <div className="min-w-[10rem] px-3 py-2 text-center">
+                <div className="text-sm font-semibold text-gray-900">{formatDayWeek(day.date)}</div>
+                <div className="text-[11px] text-gray-400">
+                  第 {dayIdx + 1} / {length} 天
+                  {day.date === today && <span className="ml-1 text-brand-600">· 今天</span>}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="p-2 text-gray-500 hover:text-gray-800 disabled:opacity-40"
+                disabled={dayIdx >= days.length - 1}
+                onClick={() => setDayIdx((i) => i + 1)}
+                aria-label="后一天"
+              >
+                <ChevronRight size={18} />
+              </button>
+            </div>
+            <Button
+              variant="secondary"
+              onClick={() => replanThisDay()}
+              disabled={dayBusy || replannableCount === 0}
+              title={replannableCount === 0 ? "这天没有可改的推荐餐（可能都已锁定或吃过）" : "库存不够时会自动重排本段后面几天"}
+            >
+              <RefreshCw size={16} className={dayBusy ? "animate-spin" : undefined} />
+              {dayBusy ? "规划中…" : "重新规划这天"}
+            </Button>
           </div>
+
+          <Card className={cn("max-w-2xl", day.date === today && "ring-2 ring-brand-400")}>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className={cn("text-base font-semibold", day.date === today ? "text-brand-700" : "text-gray-800")}>
+                  {WEEKDAY_LABEL[isoWeekday(day.date)]} · {formatDay(day.date)}
+                </span>
+              </div>
+              {day.isTrip && (
+                <span className="flex items-center gap-0.5 rounded-full bg-brand-50 px-2 py-1 text-xs font-medium text-brand-700" title="采购日">
+                  <ShoppingCart size={12} /> 采购日
+                </span>
+              )}
+            </div>
+            <div className="space-y-2">
+              {day.entries.map((e) => (
+                <MealCell key={e.id} entry={e} tripDates={viewTrips} planMode />
+              ))}
+            </div>
+            <div className="mt-4 space-y-1 border-t border-gray-100 pt-3">
+              <div className="flex justify-between text-xs text-gray-500">
+                <span>{fmt(day.total.kcal)} 千卡</span>
+                <span>目标 {fmt(day.targetKcal)}</span>
+              </div>
+              <Progress value={day.total.kcal} max={day.targetKcal} />
+              <div className="flex justify-between text-[11px] text-gray-400">
+                <span>蛋白 {fmt(day.total.proteinG)}g</span>
+                <span>脂肪 {fmt(day.total.fatG)}g</span>
+                <span>碳水 {fmt(day.total.carbG)}g</span>
+              </div>
+              {day.budget.notes.map((n) => (
+                <p key={n} className="text-[11px] leading-snug text-sky-600">
+                  {n}
+                </p>
+              ))}
+            </div>
+          </Card>
+
+          {length > 1 && (
+            <div className="flex max-w-2xl flex-wrap gap-1.5">
+              {days.map((d, i) => (
+                <button
+                  key={d.date}
+                  type="button"
+                  onClick={() => setDayIdx(i)}
+                  className={cn(
+                    "rounded-lg px-2.5 py-1 text-xs font-medium ring-1 transition",
+                    i === dayIdx ? "bg-brand-600 text-white ring-brand-600" : "bg-white text-gray-600 ring-gray-200 hover:ring-brand-200",
+                    d.date === today && i !== dayIdx && "ring-brand-200 text-brand-700",
+                  )}
+                >
+                  {formatDay(d.date).replace(/^\d+年/, "")}
+                </button>
+              ))}
+            </div>
+          )}
         </>
       )}
     </div>

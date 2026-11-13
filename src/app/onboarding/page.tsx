@@ -57,7 +57,7 @@ export default function OnboardingPage() {
       if (draft.activityLevel !== undefined) setActivity(draft.activityLevel);
       if (draft.mealsPerDay !== undefined) setMeals(draft.mealsPerDay);
       if (draft.dietTags) setDietTags(draft.dietTags);
-      if (draft.shopping) setShopping(draft.shopping);
+      if (draft.shopping) setShopping({ ...settings.shopping, ...draft.shopping });
       if (draft.storageSpace) setStorageSpace(draft.storageSpace);
     } else if (fromProfile) {
       setMode(p.mode);

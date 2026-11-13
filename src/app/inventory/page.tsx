@@ -15,6 +15,7 @@ import { fmtGrams, useIngredientMap, useProductMap } from "@/lib/hooks";
 import { daysLeft, EXPIRY_STYLE, expiryLevel } from "@/lib/inventory/expiry";
 import { stockName, stockQtyText } from "@/lib/inventory/label";
 import { generateId, STORAGE_LABEL, type InventoryItem, type Product, type StorageType } from "@/lib/schema/data";
+import { CycleMacroStockCard } from "@/components/cycle-macro-stock";
 import { ProductPhotoPreview } from "@/components/product-photo-preview";
 import { searchProducts } from "@/lib/shopping/catalog";
 import { useDataStore } from "@/lib/store/data-store";
@@ -55,6 +56,8 @@ export default function InventoryPage() {
         <SummaryCard label="3 天内到期" value={counts.soon} className="text-amber-600" />
         <SummaryCard label="本周浪费" value={wastedG > 0 ? fmtGrams(wastedG) : "0"} className="text-gray-700" />
       </div>
+
+      <CycleMacroStockCard />
 
       <Segmented
         value={tab}
@@ -204,6 +207,8 @@ function InventoryEditor({ item, onClose }: { item: InventoryItem | null; onClos
         repeat: product?.repeat ?? true,
         lastBoughtAt: product?.lastBoughtAt,
         boughtCount: product?.boughtCount ?? 0,
+        imageRev: product?.imageRev ?? 0,
+        imageSyncedRev: product?.imageSyncedRev,
       },
       ingredientId: ingredientId || product?.ingredientId,
       quantityG: grams,

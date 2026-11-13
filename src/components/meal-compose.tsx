@@ -3,7 +3,7 @@
 import { Plus, Refrigerator, Search, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Button, cn, Input, NumberInput } from "@/components/ui";
-import { amountLabel, pairingHints, serveStyle, type ServeRole } from "@/lib/food/serve";
+import { formatMealAmountInline, pairingHints, serveStyle, type ServeRole } from "@/lib/food/serve";
 import { fmt, useIngredientMap, useProductMap } from "@/lib/hooks";
 import { stockQtyText } from "@/lib/inventory/label";
 import { itemsNutrients } from "@/lib/nutrition/recipe";
@@ -109,7 +109,7 @@ export function MealCompose({
     .map((l) => {
       const product = l.productId ? productMap.get(l.productId) : undefined;
       const ingredient = ing.get(l.ingredientId);
-      return `${product?.name ?? ingredient?.name ?? "食材"} ${amountLabel(l.grams, serveStyle(product, ingredient))}`;
+      return `${product?.name ?? ingredient?.name ?? "食材"} ${formatMealAmountInline(l.grams, serveStyle(product, ingredient))}`;
     })
     .join(" + ");
 

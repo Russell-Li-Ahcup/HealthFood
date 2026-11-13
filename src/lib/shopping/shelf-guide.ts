@@ -94,7 +94,7 @@ export function purchaseShelfGuide(input: {
   const minDaysOnLabel = Math.max(1, diffDays(minExpiryDate, purchaseDate));
   const retail = retailShelfHint(ingredient);
   const homeDays = ingredient ? (frozen ? usableDays(ingredient) : ingredient.shelfLifeDays) : 7;
-  const tight = minDaysOnLabel > retail.max && !frozen && ingredient?.storage !== "room";
+  const tight = minDaysOnLabel > retail.max && !frozen;
 
   const shopLine = tight
     ? `到期至少 ${formatDay(minExpiryDate)}（约 ${minDaysOnLabel} 天），晚于超市常见 ${retail.max} 天，优先冷冻或改买冻品`

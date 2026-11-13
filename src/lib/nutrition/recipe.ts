@@ -10,7 +10,7 @@ export function servingToPer100g(serving: Nutrients, servingG: number): Nutrient
 export function itemsNutrients(items: RecipeItem[], ingredients: Map<string, Ingredient>, products?: Map<string, Product>): Nutrients {
   let total = ZERO;
   for (const item of items) {
-    const product = item.productId && products?.get(item.productId);
+    const product = item.productId ? products?.get(item.productId) : undefined;
     if (product?.per100g) {
       total = addNutrients(total, scaleNutrients(product.per100g, item.grams / 100));
       continue;

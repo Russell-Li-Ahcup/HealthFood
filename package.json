@@ -2,10 +2,17 @@
   "name": "healthfood",
   "version": "0.1.0",
   "private": true,
+  "main": "desktop/main.cjs",
+  "description": "HealthFood 营养搭配与采购规划",
+  "author": "HealthFood",
   "scripts": {
     "dev": "next dev --turbopack",
     "build": "next build",
     "start": "next start",
+    "icons:build": "node scripts/build-icons.cjs",
+    "desktop:build": "node scripts/build-desktop.cjs",
+    "desktop:run": "node scripts/build-desktop.cjs --run",
+    "desktop:installer": "node scripts/build-desktop.cjs --installer",
     "lint": "eslint",
     "test": "vitest run"
   },
@@ -26,10 +33,60 @@
     "@types/node": "^22.20.5",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "electron": "^38.1.0",
+    "electron-builder": "^26.0.12",
     "eslint": "^9",
     "eslint-config-next": "15.5.28",
     "tailwindcss": "^4",
     "typescript": "^5",
     "vitest": "^5.0.4"
+  },
+  "build": {
+    "appId": "app.healthfood.desktop",
+    "productName": "HealthFood",
+    "asar": true,
+    "files": [
+      "desktop/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": ".next/standalone",
+        "to": "healthfood-server",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "afterPack": "./scripts/after-pack.cjs",
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "icon": "public/icons/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "include": "desktop/installer.nsh",
+      "installerIcon": "public/icons/icon.ico",
+      "uninstallerIcon": "public/icons/icon.ico",
+      "guid": "b8e3f1c2-4a5d-6e7f-8a9b-0c1d2e3f4a5b",
+      "runAfterFinish": true,
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "allowElevation": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "HealthFood",
+      "uninstallDisplayName": "HealthFood 营养搭配",
+      "deleteAppDataOnUninstall": false
+    }
   }
 }

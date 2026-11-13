@@ -118,27 +118,77 @@ export function isUserRecipe(recipe: Recipe): boolean {
   return !recipe.presetKey;
 }
 
+export const MealDishSchema = z.object({
+  id: z.string(),
+  recipeId: z.string().optional(),
+  name: z.string(),
+  items: z.array(RecipeItemSchema).default([]),
+  scale: z.number().default(1),
+});
+export type MealDish = z.infer<typeof MealDishSchema>;
+
 export const MealEntrySchema = z.object({
   id: z.string(), // `${date}_${mealType}`
   updatedAt: iso,
   date: z.string(),
   mealType: z.enum(MEAL_TYPES),
   kind: z.enum(["home", "eat_out", "skip"]),
+  /** @deprecated 兼容旧数据；新逻辑以 dishes 为准，保留第一道菜的 recipeId。 */
   recipeId: z.string().optional(),
   scale: z.number().default(1),
   locked: z.boolean().default(false),
   eaten: z.boolean().default(false),
   eatOutLevel: z.enum(["light", "normal", "heavy", "custom"]).optional(),
   eatOutKcal: z.number().optional(),
+  /** 摊平后的全部用料（由 dishes 汇总），供采购/营养/库存复用。 */
   items: z.array(RecipeItemSchema).default([]),
   /** 自己配的这餐的名称，例如「牛奶 250ml + 鸡胸 150g」。 */
   customName: z.string().optional(),
+  /** 一餐内的独立菜品列表；永不使用套餐名。 */
+  dishes: z.array(MealDishSchema).default([]),
 });
 export type MealEntry = z.infer<typeof MealEntrySchema>;
 
+/** 把 dishes 汇总成扁平 items，便于采购/营养计算。 */
+export function flattenDishItems(dishes: MealDish[]): RecipeItem[] {
+  return dishes.flatMap((d) => d.items.map((i) => ({ ...i })));
+}
+
+/** 从 dishes 同步顶层 recipeId / items / customName / scale。 */
+export function syncMealFromDishes(
+  entry: Omit<MealEntry, "items" | "recipeId" | "customName" | "scale" | "dishes"> & Partial<MealEntry>,
+  dishes: MealDish[],
+): MealEntry {
+  const items = flattenDishItems(dishes);
+  const allFromRecipes = dishes.length > 0 && dishes.every((d) => d.recipeId);
+  const names = dishes.map((d) => d.name).filter(Boolean);
+  return {
+    ...entry,
+    dishes,
+    items,
+    recipeId: dishes.find((d) => d.recipeId)?.recipeId ?? dishes[0]?.recipeId,
+    scale: dishes.length === 1 ? dishes[0].scale : 1,
+    // 全部来自菜品库时不写 customName，避免被当成「自己配的一餐」。
+    customName: allFromRecipes ? undefined : names.length > 1 ? names.join("、") : names[0] ?? entry.customName,
+  };
+}
+
+export function mealDishTitle(entry: MealEntry): string {
+  if (entry.dishes.length > 0) return entry.dishes.map((d) => d.name).join("、");
+  return entry.customName ?? "";
+}
+
 /** 计划里用户主动安排的餐：自己的菜谱或自己配的一餐（不含系统随机填的推荐菜）。 */
-export function isUserPlannedMeal(entry: MealEntry, recipe?: Recipe | null): boolean {
+export function isUserPlannedMeal(entry: MealEntry, recipe?: Recipe | null, recipes?: Map<string, Recipe>): boolean {
   if (entry.kind !== "home" || entry.items.length === 0) return false;
+  if (entry.customName && !entry.dishes.some((d) => d.recipeId)) return true;
+  if (entry.dishes.length > 0 && recipes) {
+    return entry.dishes.some((d) => {
+      if (!d.recipeId) return true;
+      const r = recipes.get(d.recipeId);
+      return r ? isUserRecipe(r) : false;
+    });
+  }
   if (entry.customName) return true;
   if (recipe && isUserRecipe(recipe)) return true;
   return false;
@@ -430,16 +480,43 @@ export function migrateData(raw: unknown): unknown {
   if (!raw || typeof raw !== "object") throw new Error("数据格式无效");
   const data = raw as { version?: number };
   if (data.version === 1) {
-    const d = data as { products?: { image?: string; productPhotos?: ProductPhotoItem[] }[] };
-    if (Array.isArray(d.products)) {
-      return {
-        ...data,
-        products: d.products.map((p) =>
-          p.productPhotos?.length || !p.image ? p : { ...p, productPhotos: [{ role: "other" as const, dataUrl: p.image }] },
-        ),
-      };
+    const d = data as {
+      products?: { image?: string; productPhotos?: ProductPhotoItem[] }[];
+      mealEntries?: {
+        id: string;
+        recipeId?: string;
+        customName?: string;
+        items?: RecipeItem[];
+        scale?: number;
+        dishes?: MealDish[];
+      }[];
+    };
+    let products = d.products;
+    if (Array.isArray(products)) {
+      products = products.map((p) =>
+        p.productPhotos?.length || !p.image ? p : { ...p, productPhotos: [{ role: "other" as const, dataUrl: p.image }] },
+      );
     }
-    return data;
+    let mealEntries = d.mealEntries;
+    if (Array.isArray(mealEntries)) {
+      mealEntries = mealEntries.map((e) => {
+        if (e.dishes && e.dishes.length > 0) return e;
+        if (!e.recipeId && !(e.items && e.items.length > 0) && !e.customName) return { ...e, dishes: [] };
+        return {
+          ...e,
+          dishes: [
+            {
+              id: `${e.id}_dish0`,
+              recipeId: e.recipeId,
+              name: e.customName || "菜品",
+              items: (e.items ?? []).map((i) => ({ ...i })),
+              scale: e.scale ?? 1,
+            },
+          ],
+        };
+      });
+    }
+    return { ...data, products: products ?? d.products, mealEntries: mealEntries ?? d.mealEntries };
   }
   throw new Error(`不支持的数据版本：${String(data.version)}`);
 }

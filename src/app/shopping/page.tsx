@@ -910,6 +910,9 @@ function ProductForm({
       {catalogOnly && (
         <p className="mb-3 text-sm text-gray-500">只保存名称、规格、照片和营养，不会加入本趟采购清单。要买时请在清单输入框或档案里点「加入本次清单」。</p>
       )}
+      <p className="mb-3 rounded-xl bg-brand-50 px-3 py-2 text-xs text-brand-800">
+        商品是超市品牌货（如 Lidl 鸡翅），必须归到原料分类（鸡翅）。做「可乐鸡翅」时按原料算，Lidl / Sainsbury 的鸡翅都能用。
+      </p>
       <ProductPhotosEditor photos={photos} onChange={setPhotos} pasteActive />
       <div className="grid grid-cols-2 gap-3">
         <Field label="完整商品名" className="col-span-2">
@@ -932,9 +935,7 @@ function ProductForm({
                 setPiecesPerPack((n) => n ?? guessPieces);
                 setCountUnit((u) => u ?? "片");
               }
-              if (!product?.portionStyle) {
-                setPortionStyle(inferPortionStyle(name, { buyMode: guessBuy, piecesPerPack: guessPieces ?? piecesPerPack }));
-              }
+              setPortionStyle(inferPortionStyle(name, { buyMode: guessBuy, piecesPerPack: guessPieces ?? piecesPerPack }));
               if (guessPack !== packUnit) {
                 setPackUnit(guessPack);
                 setPackPurchaseUnit(guessPack === "ml" ? "瓶" : "包");
@@ -1058,9 +1059,9 @@ function ProductForm({
         <Field label="在哪买" className="col-span-2">
           <Input value={storeName} placeholder="例如 Lidl" onChange={(e) => setStoreName(e.target.value)} />
         </Field>
-        <Field label="对应食材（可选）" hint="选了完成采购后会入库；营养可先按食材填再按包装改" className="col-span-2">
+        <Field label="归属原料（必选）" hint="例如 Lidl 鸡翅 → 鸡翅；决定菜品用料与入库归类" className="col-span-2">
           <Select value={ingId} onChange={(e) => setIngId(e.target.value)}>
-            <option value="">不对应食材</option>
+            <option value="">请选择原料分类…</option>
             {ingredients.map((i) => (
               <option key={i.id} value={i.id}>
                 {CATEGORY_LABEL[i.category]} · {i.name}
@@ -1113,8 +1114,9 @@ function ProductForm({
           取消
         </Button>
         <Button
-          disabled={busy || !name.trim()}
+          disabled={busy || !name.trim() || !ingId}
           onClick={async () => {
+            if (!ingId) return;
             setBusy(true);
             try {
               const per100g = packageNutritionToSave(nutritionOn, nutritionBasis, packNutrition, servingNutrition, servingG);
@@ -1138,11 +1140,13 @@ function ProductForm({
                 portionStyle: buyMode === "count" || piecesPerPack ? "portionable" : portionStyle,
                 price,
                 store: storeName.trim() || undefined,
-                ingredientId: ingId || undefined,
+                ingredientId: ingId,
                 per100g,
                 repeat,
                 lastBoughtAt: product?.lastBoughtAt,
                 boughtCount: product?.boughtCount ?? 0,
+                imageRev: product?.imageRev ?? 0,
+                imageSyncedRev: product?.imageSyncedRev,
               });
             } finally {
               setBusy(false);

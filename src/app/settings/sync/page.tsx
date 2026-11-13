@@ -16,11 +16,13 @@ import {
 } from "@/lib/storage/local";
 import { useDataStore } from "@/lib/store/data-store";
 import { formatImageBytes } from "@/lib/image";
+import { isDesktopApp } from "@/lib/desktop";
 import { loadLastSyncSuccess, pendingProductImages, syncNow, waitForSyncIdle } from "@/lib/sync";
 import { testSyncConnection } from "@/lib/sync/connection";
 
 const PRESETS = [
   { name: "坚果云", endpoint: "https://dav.jianguoyun.com/dav/", hint: "用户名为坚果云账号邮箱，密码需在「账户信息 → 安全选项 → 第三方应用管理」中生成应用密码" },
+  { name: "InfiniCloud", endpoint: "https://soya.infini-cloud.net/dav/", hint: "InfiniCloud WebDAV 地址以控制台显示为准；用户名与应用密码填下方" },
   { name: "Nextcloud", endpoint: "https://你的域名/remote.php/dav/files/用户名/", hint: "使用 Nextcloud 应用密码" },
 ];
 
@@ -74,7 +76,7 @@ export default function SyncSettingsPage() {
     const options = { intervalMinutes: interval ?? 10, syncOnSave, syncProductImages, syncImagesOnSave };
     if (provider === "webdav") {
       const c = buildWebDavSyncConfig(endpoint, username, password, remotePath || DEFAULT_REMOTE_PATH);
-      return { ...c, webdav: { ...c.webdav!, useProxy }, options };
+      return { ...c, webdav: { ...c.webdav!, useProxy: true }, options };
     }
     return { provider: "s3", remotePath: remotePath || DEFAULT_REMOTE_PATH, s3: { ...s3, endpoint: s3.endpoint.trim() }, options };
   };
@@ -185,10 +187,15 @@ export default function SyncSettingsPage() {
             <Field label="密码 / 应用密码">
               <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
             </Field>
-            <label className="flex items-center gap-2 text-sm sm:col-span-2">
-              <input type="checkbox" checked={useProxy} onChange={(e) => setUseProxy(e.target.checked)} />
-              通过应用服务端代理连接（推荐，可避开浏览器跨域限制；代理不可达时自动改为浏览器直连）
-            </label>
+            {isDesktopApp() ? (
+              <p className="text-sm text-gray-500 sm:col-span-2">
+                桌面版用系统网络直连云盘（和 Vesper 一样），不受浏览器跨域限制。
+              </p>
+            ) : (
+              <p className="text-sm text-gray-500 sm:col-span-2">
+                浏览器版会通过本机 Next 服务代理连接云盘，避免跨域拦截。请先运行 <code>npm run dev</code> 再测试连接。
+              </p>
+            )}
           </div>
         ) : (
           <div className="mt-4 grid gap-3 sm:grid-cols-2">

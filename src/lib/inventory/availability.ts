@@ -25,11 +25,28 @@ export function initIngredientStock(inventory: InventoryItem[], products: Produc
   return stock;
 }
 
-export function applyMealToStock(stock: Map<string, number>, entry: MealEntry, ing: Map<string, Ingredient>): void {
-  if (entry.kind !== "home" || entry.items.length === 0) return;
-  for (const item of entry.items) {
+export function applyItemsToStock(stock: Map<string, number>, items: RecipeItem[], ing: Map<string, Ingredient>): void {
+  for (const item of items) {
     const g = grossGrams(item.grams, ing.get(item.ingredientId));
     stock.set(item.ingredientId, (stock.get(item.ingredientId) ?? 0) - g);
+  }
+}
+
+export function applyMealToStock(stock: Map<string, number>, entry: MealEntry, ing: Map<string, Ingredient>): void {
+  if (entry.kind !== "home" || entry.items.length === 0) return;
+  applyItemsToStock(stock, entry.items, ing);
+}
+
+/** 跨天时按到期日收紧模拟库存，与餐格上的「库存不够」判断一致。 */
+export function capStockForDate(
+  stock: Map<string, number>,
+  inventory: InventoryItem[],
+  products: Product[] | Map<string, Product>,
+  date: string,
+): void {
+  const available = initIngredientStock(inventory, products, date);
+  for (const key of new Set([...stock.keys(), ...available.keys()])) {
+    stock.set(key, Math.min(stock.get(key) ?? 0, available.get(key) ?? 0));
   }
 }
 

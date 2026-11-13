@@ -14,8 +14,8 @@ const NAV = [
   { href: "/plan", label: "饮食计划", icon: CalendarDays, mobile: true },
   { href: "/shopping", label: "采购", icon: ShoppingCart, mobile: true },
   { href: "/inventory", label: "库存", icon: Package, mobile: true },
-  { href: "/ingredients", label: "食材库", icon: Carrot },
-  { href: "/recipes", label: "菜单", icon: ChefHat },
+  { href: "/ingredients", label: "原料库", icon: Carrot },
+  { href: "/recipes", label: "菜品", icon: ChefHat },
   { href: "/profile", label: "身体档案", icon: User, mobile: true },
   { href: "/settings", label: "设置", icon: Settings },
 ];

@@ -1,3 +1,4 @@
+import { isDesktopApp } from "@/lib/desktop";
 import type { HealthData } from "@/lib/schema/data";
 import type { SyncConfig } from "@/lib/storage/local";
 import { connectionError, connectionFetch } from "./connection";
@@ -7,8 +8,13 @@ import { withWebDavProxyFallback } from "./proxy-fallback";
 import { parseRemoteData, serializeForUpload, type RemoteFile, type SyncAdapter } from "./types";
 import { webdavRead, webdavRequest } from "./webdav-request";
 
+/** 浏览器走本机 Next 代理；桌面版走 Electron 原生网络（避开 CORS）。 */
+export function usesWebDavProxy(_config?: SyncConfig): boolean {
+  return !isDesktopApp();
+}
+
 function usesProxy(config: SyncConfig): boolean {
-  return Boolean(config.webdav?.useProxy);
+  return usesWebDavProxy(config);
 }
 
 let lastUsedDirectFallback = false;

@@ -19,6 +19,13 @@
 
 # production
 /build
+/release
+/release-new
+
+# desktop icons (generated)
+/public/icons/icon.ico
+/public/icons/icon.png
+/public/icons/icon-192.png
 
 # misc
 .DS_Store
@@ -32,6 +39,7 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+.tmp-sync-config.json
 
 # vercel
 .vercel

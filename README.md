@@ -29,6 +29,21 @@ npm test        # 单元测试（营养计算、饮食生成、采购计算、�
 npm run lint
 ```
 
+## Windows 桌面版（EXE 安装，与 Vesper 同类）
+
+桌面版用 **Electron 壳 + 内嵌 Next 服务**（本机 `127.0.0.1`），云同步 API 与浏览器版一致，数据仍在本地 IndexedDB。
+
+**完整说明（Git 提交、另一台 Windows 电脑 clone 后如何打包安装）见：[`docs/桌面部署.md`](docs/桌面部署.md)。**
+
+本机快速打包：
+
+```bash
+npm i
+npm run desktop:installer
+```
+
+安装包在 `release/HealthFood Setup 0.1.0.exe`，默认建议安装到 `D:\HealthFood`。试跑壳：`npm run desktop:run`。若 `release/` 删不掉，先退出 HealthFood 再重试。
+
 ## 部署到云端（Vercel）
 
 1. 把项目推送到 GitHub。

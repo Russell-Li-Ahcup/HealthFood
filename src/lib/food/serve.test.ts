@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EPOCH, type Ingredient, type Product } from "@/lib/schema/data";
-import { amountLabel, pairingHints, serveStyle } from "./serve";
+import { amountLabel, formatMealAmountInline, mealAmountDisplay, pairingHints, serveStyle, usesObviousServeUnit } from "./serve";
 
 const milk: Ingredient = {
   id: "milk",
@@ -41,7 +41,46 @@ describe("serveStyle", () => {
     const style = serveStyle(undefined, chicken);
     expect(style.unit).toBe("g");
     expect(style.role).toBe("protein");
+    expect(usesObviousServeUnit(style)).toBe(false);
+    expect(mealAmountDisplay(150, style)).toEqual({ obvious: null, grams: "150 g" });
     expect(pairingHints(["protein"], "lunch")).toEqual(expect.arrayContaining([expect.stringContaining("蔬菜")]));
+  });
+});
+
+describe("mealAmountDisplay", () => {
+  const egg: Ingredient = {
+    ...milk,
+    id: "egg",
+    name: "鸡蛋",
+    category: "egg",
+    purchaseUnit: "个",
+    unitWeightG: 57,
+    storage: "fridge",
+    shelfLifeDays: 30,
+  };
+
+  it("shows count unit and grams for eggs", () => {
+    const style = serveStyle(undefined, egg);
+    expect(formatMealAmountInline(114, style)).toBe("2 个 · 114 g");
+    expect(usesObviousServeUnit(style)).toBe(true);
+  });
+
+  it("keeps amountLabel as the obvious part or grams only", () => {
+    const style = serveStyle(undefined, egg);
+    expect(amountLabel(57, style)).toBe("1 个");
+    expect(amountLabel(150, serveStyle(undefined, chicken))).toBe("150 g");
+  });
+
+  it("counts mantou and similar staples by piece", () => {
+    const mantou: Ingredient = {
+      ...milk,
+      id: "mantou",
+      name: "馒头",
+      category: "grain",
+      purchaseUnit: "个",
+      unitWeightG: 100,
+    };
+    expect(formatMealAmountInline(100, serveStyle(undefined, mantou))).toBe("1 个 · 100 g");
   });
 });
 

@@ -1,22 +1,34 @@
 "use client";
 
-import { Check, Lock, MoreHorizontal, Plus, RefreshCw, Snowflake, Store, TriangleAlert, Unlock, Utensils, Ban, ListChecks, BookOpen, ExternalLink } from "lucide-react";
+import { Check, Lock, MoreHorizontal, Plus, RefreshCw, Snowflake, Store, TriangleAlert, Unlock, Utensils, Ban, ListChecks, BookOpen, ExternalLink, PencilLine } from "lucide-react";
 import dynamic from "next/dynamic";
 import { useEffect, useMemo, useState } from "react";
-import { markEaten, rerollMeal, setCustomMeal, setMealKind, setMealRecipe, toggleLock } from "@/lib/actions";
+import { markEaten, rerollMeal, setCustomMeal, setMealKind, setMealRecipes, setSingleIngredientMeal, toggleLock } from "@/lib/actions";
 
 const MealCompose = dynamic(() => import("@/components/meal-compose").then((m) => m.MealCompose), { ssr: false });
-import { amountLabel, serveStyle } from "@/lib/food/serve";
+import { MealAmountText, MealIngredientLines, mealIngredientsTitle } from "@/components/meal-amount";
 import { diffDays } from "@/lib/dates";
 import { fmt, useIngredientMap, useProductMap, useRecipeMap } from "@/lib/hooks";
 import { itemsNutrients } from "@/lib/nutrition/recipe";
+import { doseSingleIngredient, formatSingleIngredientPreview } from "@/lib/nutrition/single-ingredient";
+import { computeTargets } from "@/lib/nutrition/targets";
 import { EAT_OUT_LEVELS, eatOutKcal, type EatOutLevel } from "@/lib/planner/eatOut";
 import { formatMealTimeLabel } from "@/lib/nutrition/meal-times";
-import { isUserPlannedMeal, isUserRecipe, MEAL_LABEL, type MealEntry } from "@/lib/schema/data";
+import { CATEGORY_LABEL, isUserPlannedMeal, isUserRecipe, mealDishTitle, MEAL_LABEL, type MealEntry } from "@/lib/schema/data";
 import { shortagesForMeal } from "@/lib/inventory/availability";
+import { inventoryIngredientId, stockQtyText } from "@/lib/inventory/label";
 import { lastTripOnOrBefore } from "@/lib/shopping/schedule";
 import { useDataStore } from "@/lib/store/data-store";
 import { Button, cn, Input, Modal, NumberInput } from "./ui";
+
+function dishNames(entry: MealEntry, recipes: Map<string, { name: string }>): string[] {
+  if (entry.dishes?.length) {
+    return entry.dishes.map((d) => d.name || (d.recipeId ? recipes.get(d.recipeId)?.name : undefined) || "菜品");
+  }
+  if (entry.recipeId && recipes.get(entry.recipeId)) return [recipes.get(entry.recipeId)!.name];
+  if (entry.customName) return [entry.customName];
+  return [];
+}
 
 export function useShelfRisk(entry: MealEntry, tripDates: string[]) {
   const ing = useIngredientMap();
@@ -47,7 +59,7 @@ export function MealCell({ entry, tripDates, compact, planMode }: { entry: MealE
   const [startView, setStartView] = useState<"main" | "compose">("main");
   const [busy, setBusy] = useState(false);
   const recipe = entry.recipeId ? recipes.get(entry.recipeId) : undefined;
-  const userPlanned = isUserPlannedMeal(entry, recipe);
+  const userPlanned = isUserPlannedMeal(entry, recipe, recipes);
   const presetPlaceholder = Boolean(planMode && entry.kind === "home" && entry.items.length > 0 && !userPlanned);
   const n = itemsNutrients(entry.items, ing, products);
   const { freeze, risk } = useShelfRisk(entry, tripDates);
@@ -56,18 +68,12 @@ export function MealCell({ entry, tripDates, compact, planMode }: { entry: MealE
     return shortagesForMeal(entry, inventory, productsList, mealEntries, ing);
   }, [entry, inventory, productsList, mealEntries, ing]);
   const stockGap = presetPlaceholder && shortages.length > 0;
+  const names = dishNames(entry, recipes);
   const title =
-    entry.customName ||
-    recipe?.name ||
-    (entry.items.length > 0
-      ? entry.items
-          .map((i) => {
-            const product = i.productId ? products.get(i.productId) : undefined;
-            const ingredient = ing.get(i.ingredientId);
-            return `${product?.name ?? ingredient?.name ?? "食材"} ${amountLabel(i.grams, serveStyle(product, ingredient))}`;
-          })
-          .join(" + ")
-      : "还没定菜");
+    names.length > 0
+      ? names.join("、")
+      : mealDishTitle(entry) ||
+        (entry.items.length > 0 ? mealIngredientsTitle(entry.items, (id) => ing.get(id), (id) => (id ? products.get(id) : undefined)) : "还没定菜");
   const openMenu = (view: "main" | "compose" = "main") => {
     setStartView(view);
     setMenu(true);
@@ -131,9 +137,12 @@ export function MealCell({ entry, tripDates, compact, planMode }: { entry: MealE
                       <span className="rounded bg-emerald-100/80 px-1 py-px text-[9px] font-medium text-emerald-800">库存够做</span>
                     )}
                   </div>
-                  <div className={cn("mt-0.5 truncate font-medium leading-snug", stockGap ? "text-amber-950" : "text-gray-500")} title={title}>
-                    {recipe?.name ?? title}
+                  <div className={cn("mt-0.5 space-y-0.5 font-medium leading-snug", stockGap ? "text-amber-950" : "text-gray-500")} title={title}>
+                    {names.length > 1 ? names.map((name) => <div key={name} className="truncate">· {name}</div>) : names.length === 1 ? <div className="truncate">{names[0]}</div> : null}
                   </div>
+                  {entry.items.length > 0 && (
+                    <MealIngredientLines entry={entry} ingredients={ing} products={products} compact={compact} muted className="mt-1" />
+                  )}
                   {stockGap && (
                     <div className="mt-0.5 text-[11px] font-medium leading-snug text-amber-800">
                       缺：{shortages.map((s) => s.name).join("、")}
@@ -149,15 +158,33 @@ export function MealCell({ entry, tripDates, compact, planMode }: { entry: MealE
                     {planMode && userPlanned && (
                       <span className="mt-0.5 shrink-0 rounded bg-brand-100 px-1 py-px text-[9px] font-semibold text-brand-700">我的</span>
                     )}
-                    <div className={cn("min-w-0 flex-1 font-medium leading-snug text-gray-800", compact ? "text-sm" : "text-[13px]")}>{title}</div>
+                    <div className={cn("min-w-0 flex-1 font-medium leading-snug text-gray-800", compact ? "text-sm" : "text-[13px]")}>
+                      {names.length > 1 ? (
+                        <ul className="space-y-0.5">
+                          {names.map((name) => (
+                            <li key={name} className="truncate">
+                              · {name}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : names.length === 1 ? (
+                        names[0]
+                      ) : (
+                        title
+                      )}
+                    </div>
                   </div>
+                  {entry.items.length > 0 && (
+                    <MealIngredientLines entry={entry} ingredients={ing} products={products} compact={compact} className="mt-1" />
+                  )}
                   <div className="mt-0.5 text-[11px] text-gray-400">
                     {entry.items.length > 0 ? (
                       <>
-                        {fmt(n.kcal)} 千卡 · 蛋白 {fmt(n.proteinG)}g{entry.scale !== 1 && ` · ${entry.scale} 份`}
+                        {fmt(n.kcal)} 千卡 · 蛋白 {fmt(n.proteinG)}g
+                        {names.length > 1 ? ` · ${names.length} 道菜` : entry.scale !== 1 ? ` · ${entry.scale} 份` : ""}
                       </>
                     ) : (
-                      "点这里自己配，或指定菜单"
+                      "点这里自己配，或指定菜品"
                     )}
                   </div>
                 </>
@@ -245,16 +272,25 @@ function MealMenu({
   const ing = useIngredientMap();
   const products = useProductMap();
   const recipeMap = useRecipeMap();
-  const [view, setView] = useState<"main" | "eatout" | "pick" | "compose">(startView);
+  const [view, setView] = useState<"main" | "eatout" | "pick" | "compose" | "single">(startView);
   const [level, setLevel] = useState<EatOutLevel>(entry.eatOutLevel ?? "normal");
   const [custom, setCustom] = useState<number | undefined>(entry.eatOutKcal ?? 800);
   const [query, setQuery] = useState("");
+  const [singleQuery, setSingleQuery] = useState("");
+  const [singlePick, setSinglePick] = useState<{ ingredientId: string; productId?: string } | null>(null);
+  const [picked, setPicked] = useState<string[]>(() =>
+    entry.dishes?.map((d) => d.recipeId).filter((id): id is string => Boolean(id)) ?? (entry.recipeId ? [entry.recipeId] : []),
+  );
   const recipe = entry.recipeId ? recipeMap.get(entry.recipeId) : undefined;
   const type = entry.mealType === "snack2" ? "snack" : entry.mealType;
+  const names = dishNames(entry, recipeMap);
 
   useEffect(() => {
-    if (open) setView(startView);
-  }, [open, startView]);
+    if (open) {
+      setView(startView);
+      setPicked(entry.dishes?.map((d) => d.recipeId).filter((id): id is string => Boolean(id)) ?? (entry.recipeId ? [entry.recipeId] : []));
+    }
+  }, [open, startView, entry]);
 
   const act = (fn: () => Promise<void>) => {
     onClose();
@@ -278,67 +314,77 @@ function MealMenu({
       )}
       {view === "main" && (
         <div className="space-y-4">
-          {entry.kind === "home" && (recipe || entry.customName || entry.items.length > 0) && (
-            <div className="rounded-xl bg-gray-50 p-3">
-              <div className="font-semibold">{entry.customName || recipe?.name || "自己配的一餐"}</div>
-              <div className="mt-1 text-xs text-gray-500">
-                {entry.scale} 份 · {fmt(itemsNutrients(entry.items, ing, products).kcal)} 千卡
-                {recipe ? ` · 约 ${recipe.cookMinutes} 分钟` : ""}
-              </div>
-              <ul className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
-                {entry.items.map((i) => {
-                  const product = i.productId ? products.get(i.productId) : undefined;
-                  const style = serveStyle(product, ing.get(i.ingredientId));
-                  return (
-                    <li key={`${i.productId ?? ""}-${i.ingredientId}`} className="flex justify-between gap-2">
-                      <span className="truncate">{product?.name ?? ing.get(i.ingredientId)?.name ?? "已删除"}</span>
-                      <span className="shrink-0 text-gray-500">{amountLabel(i.grams, style)}</span>
-                    </li>
-                  );
-                })}
-              </ul>
-              {(recipe?.guideUrl || recipe?.guideNotes) && (
-                <div className="mt-2 space-y-1 border-t border-gray-200/80 pt-2">
-                  {recipe.guideUrl && (
-                    <a
-                      href={/^https?:\/\//i.test(recipe.guideUrl.trim()) ? recipe.guideUrl.trim() : `https://${recipe.guideUrl.trim()}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-xs text-brand-700 hover:underline"
-                    >
-                      <ExternalLink size={12} /> 制作视频 / 文档
-                    </a>
-                  )}
-                  {recipe.guideNotes && <p className="whitespace-pre-wrap text-xs text-gray-600">{recipe.guideNotes}</p>}
-                </div>
-              )}
+          {entry.kind === "home" && (names.length > 0 || entry.items.length > 0) && (
+            <div className="space-y-2">
+              {(entry.dishes?.length ? entry.dishes : [{ id: "legacy", name: names[0] || recipe?.name || "菜品", items: entry.items, scale: entry.scale, recipeId: entry.recipeId }]).map((dish) => {
+                const dishRecipe = dish.recipeId ? recipeMap.get(dish.recipeId) : undefined;
+                return (
+                  <div key={dish.id} className="rounded-xl bg-gray-50 p-3">
+                    <div className="font-semibold">{dish.name || dishRecipe?.name || "菜品"}</div>
+                    <div className="mt-1 text-xs text-gray-500">
+                      {dish.scale} 份 · {fmt(itemsNutrients(dish.items, ing, products).kcal)} 千卡
+                      {dishRecipe ? ` · 约 ${dishRecipe.cookMinutes} 分钟` : ""}
+                    </div>
+                    <ul className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
+                      {dish.items.map((i) => {
+                        const product = i.productId ? products.get(i.productId) : undefined;
+                        return (
+                          <li key={`${dish.id}-${i.productId ?? ""}-${i.ingredientId}`} className="flex justify-between gap-2">
+                            <span className="truncate">{product?.name ?? ing.get(i.ingredientId)?.name ?? "已删除"}</span>
+                            <MealAmountText grams={i.grams} product={product} ingredient={ing.get(i.ingredientId)} />
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    {(dishRecipe?.guideUrl || dishRecipe?.guideNotes) && (
+                      <div className="mt-2 space-y-1 border-t border-gray-200/80 pt-2">
+                        {dishRecipe.guideUrl && (
+                          <a
+                            href={/^https?:\/\//i.test(dishRecipe.guideUrl.trim()) ? dishRecipe.guideUrl.trim() : `https://${dishRecipe.guideUrl.trim()}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 text-xs text-brand-700 hover:underline"
+                          >
+                            <ExternalLink size={12} /> 制作视频 / 文档
+                          </a>
+                        )}
+                        {dishRecipe.guideNotes && <p className="whitespace-pre-wrap text-xs text-gray-600">{dishRecipe.guideNotes}</p>}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
               {freeze.length > 0 && (
-                <p className="mt-2 flex items-center gap-1 text-xs text-sky-600">
+                <p className="flex items-center gap-1 text-xs text-sky-600">
                   <Snowflake size={12} /> {freeze.join("、")} 距采购日较久，采购后请冷冻，提前一晚解冻。
                 </p>
               )}
               {risk.length > 0 && (
-                <p className="mt-1 flex items-center gap-1 text-xs text-amber-600">
-                  <TriangleAlert size={12} /> {risk.join("、")} 可能已过保质期，建议补购或换一个。
+                <p className="flex items-center gap-1 text-xs text-amber-600">
+                  <TriangleAlert size={12} /> {risk.join("、")} 可能已过保质期，建议补购或换菜。
                 </p>
               )}
               {shortages.length > 0 && (
-                <p className="mt-2 flex items-center gap-1 rounded-lg bg-amber-100/80 px-2 py-1.5 text-xs font-medium text-amber-950">
-                  <TriangleAlert size={12} /> 当前库存不够：{shortages.map((s) => s.name).join("、")}。可点「换一个」或去采购。
+                <p className="flex items-center gap-1 rounded-lg bg-amber-100/80 px-2 py-1.5 text-xs font-medium text-amber-950">
+                  <TriangleAlert size={12} /> 当前库存不够：{shortages.map((s) => s.name).join("、")}。可点「换一组」或去采购。
                 </p>
               )}
+              <SingleIngredientNotes entry={entry} />
             </div>
           )}
           <div className="grid grid-cols-2 gap-2">
             <Button onClick={() => setView("compose")}>
               <Plus size={16} /> 自己配这餐
             </Button>
+            <Button variant="secondary" onClick={() => setView("single")}>
+              <PencilLine size={16} /> 记下实际吃的
+            </Button>
             <Button variant="secondary" onClick={() => setView("pick")}>
-              <BookOpen size={16} /> 指定菜单
+              <BookOpen size={16} /> 指定菜品
             </Button>
             {entry.kind === "home" && !entry.eaten && (
               <Button variant="secondary" onClick={() => act(() => rerollMeal(entry))} disabled={entry.locked}>
-                <RefreshCw size={16} /> 换一个
+                <RefreshCw size={16} /> 换一组
               </Button>
             )}
             {entry.kind === "home" && (
@@ -406,33 +452,220 @@ function MealMenu({
         </div>
       )}
 
+      {view === "single" && (
+        <SingleIngredientView
+          entry={entry}
+          query={singleQuery}
+          onQuery={setSingleQuery}
+          pick={singlePick}
+          onPick={setSinglePick}
+          onBack={() => {
+            setView("main");
+            setSinglePick(null);
+            setSingleQuery("");
+          }}
+          onConfirm={(ingredientId, productId) => act(() => setSingleIngredientMeal(entry, ingredientId, productId))}
+        />
+      )}
+
       {view === "pick" && (
         <div className="space-y-3">
-          <Input placeholder="搜索菜单（我的 / 推荐）" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <Input placeholder="搜索独立菜品（可多选）" value={query} onChange={(e) => setQuery(e.target.value)} />
           <div className="max-h-[50vh] space-y-1 overflow-y-auto">
             {recipes
               .filter((r) => r.mealTypes.includes(type) && (!query || r.name.includes(query)))
               .sort((a, b) => Number(isUserRecipe(b)) - Number(isUserRecipe(a)) || a.name.localeCompare(b.name, "zh"))
-              .map((r) => (
-                <button
-                  key={r.id}
-                  onClick={() => act(() => setMealRecipe(entry, r.id))}
-                  className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left hover:bg-gray-50"
-                >
-                  <span className="text-sm">
-                    {r.name}
-                    <span className="ml-2 text-[11px] text-gray-400">{isUserRecipe(r) ? "我的" : "推荐"}</span>
-                  </span>
-                  <span className="text-xs text-gray-400">{fmt(itemsNutrients(r.items, ing, products).kcal)} 千卡</span>
-                </button>
-              ))}
+              .map((r) => {
+                const on = picked.includes(r.id);
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => setPicked((list) => (on ? list.filter((id) => id !== r.id) : [...list, r.id]))}
+                    className={cn(
+                      "flex w-full items-center justify-between rounded-xl px-3 py-2 text-left ring-1",
+                      on ? "bg-brand-50 ring-brand-400" : "ring-transparent hover:bg-gray-50",
+                    )}
+                  >
+                    <span className="text-sm">
+                      <span className={cn("mr-2 inline-flex h-4 w-4 items-center justify-center rounded border text-[10px]", on ? "border-brand-600 bg-brand-600 text-white" : "border-gray-300 text-transparent")}>
+                        ✓
+                      </span>
+                      {r.name}
+                      <span className="ml-2 text-[11px] text-gray-400">{isUserRecipe(r) ? "我的" : "推荐"}</span>
+                    </span>
+                    <span className="text-xs text-gray-400">{fmt(itemsNutrients(r.items, ing, products).kcal)} 千卡</span>
+                  </button>
+                );
+              })}
           </div>
-          <p className="text-xs text-gray-400">指定的菜谱按 1 份计并自动锁定，当天其他餐会重新平衡。</p>
-          <Button variant="ghost" onClick={() => setView("main")}>
-            返回
-          </Button>
+          <p className="text-xs text-gray-400">可勾选多道独立菜品（如馒头、煮鸡蛋、拍黄瓜）。确认后按 1 份计并自动锁定。</p>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setView("main")}>
+              返回
+            </Button>
+            <Button disabled={picked.length === 0} onClick={() => act(() => setMealRecipes(entry, picked))}>
+              确定（{picked.length} 道）
+            </Button>
+          </div>
         </div>
       )}
     </Modal>
+  );
+}
+
+function SingleIngredientNotes({ entry }: { entry: MealEntry }) {
+  const profile = useDataStore((s) => s.data.profile);
+  const logs = useDataStore((s) => s.data.weightLogs);
+  const split = useDataStore((s) => s.data.settings.mealSplit);
+  const ing = useIngredientMap();
+  const products = useProductMap();
+  const warnings = useMemo(() => {
+    if (!profile || entry.kind !== "home" || entry.items.length !== 1) return [];
+    const item = entry.items[0];
+    const ingredient = ing.get(item.ingredientId);
+    if (!ingredient) return [];
+    return doseSingleIngredient({
+      ingredient,
+      product: item.productId ? products.get(item.productId) : undefined,
+      daily: computeTargets(profile, logs),
+      mealType: entry.mealType,
+      mealSplit: split,
+    }).warnings;
+  }, [profile, logs, split, entry, ing, products]);
+  if (warnings.length === 0) return null;
+  return (
+    <div className="space-y-1">
+      {warnings.map((w) => (
+        <p key={w} className="flex items-center gap-1 text-xs text-amber-700">
+          <TriangleAlert size={12} /> {w}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+function SingleIngredientView({
+  entry,
+  query,
+  onQuery,
+  pick,
+  onPick,
+  onBack,
+  onConfirm,
+}: {
+  entry: MealEntry;
+  query: string;
+  onQuery: (q: string) => void;
+  pick: { ingredientId: string; productId?: string } | null;
+  onPick: (p: { ingredientId: string; productId?: string } | null) => void;
+  onBack: () => void;
+  onConfirm: (ingredientId: string, productId?: string) => void;
+}) {
+  const ingredients = useDataStore((s) => s.data.ingredients);
+  const productsList = useDataStore((s) => s.data.products);
+  const inventory = useDataStore((s) => s.data.inventory);
+  const profile = useDataStore((s) => s.data.profile);
+  const logs = useDataStore((s) => s.data.weightLogs);
+  const split = useDataStore((s) => s.data.settings.mealSplit);
+  const ing = useIngredientMap();
+  const products = useProductMap();
+
+  const stockByIng = useMemo(() => {
+    const map = new Map<string, { g: number; productId?: string }>();
+    for (const lot of inventory) {
+      if (lot.status !== "active" || lot.quantityG <= 0) continue;
+      const ingredientId = inventoryIngredientId(lot, products);
+      if (!ingredientId) continue;
+      const prev = map.get(ingredientId);
+      map.set(ingredientId, {
+        g: (prev?.g ?? 0) + lot.quantityG,
+        productId: prev?.productId ?? lot.productId,
+      });
+    }
+    return map;
+  }, [inventory, products]);
+
+  const options = useMemo(() => {
+    const q = query.trim();
+    return ingredients
+      .filter((i) => !q || i.name.includes(q) || CATEGORY_LABEL[i.category].includes(q))
+      .map((i) => {
+        const stock = stockByIng.get(i.id);
+        const product = stock?.productId ? products.get(stock.productId) : productsList.find((p) => p.ingredientId === i.id);
+        return {
+          ingredientId: i.id,
+          productId: product?.id,
+          name: product?.name ?? i.name,
+          inStock: Boolean(stock && stock.g > 0),
+          stockG: stock?.g ?? 0,
+        };
+      })
+      .sort((a, b) => Number(b.inStock) - Number(a.inStock) || a.name.localeCompare(b.name, "zh"));
+  }, [ingredients, query, stockByIng, products, productsList]);
+
+  const dose = useMemo(() => {
+    if (!pick || !profile) return null;
+    const ingredient = ing.get(pick.ingredientId);
+    if (!ingredient) return null;
+    return doseSingleIngredient({
+      ingredient,
+      product: pick.productId ? products.get(pick.productId) : undefined,
+      daily: computeTargets(profile, logs),
+      mealType: entry.mealType,
+      mealSplit: split,
+    });
+  }, [pick, profile, logs, split, entry.mealType, ing, products]);
+
+  return (
+    <div className="space-y-3">
+      <p className="text-sm text-gray-500">这顿没按菜单吃完时，选你实际吃的那一样记下来。用量按这餐目标估，后面几餐会自动补上。</p>
+      <Input placeholder="搜你吃了什么（有库存的排前面）" value={query} onChange={(e) => onQuery(e.target.value)} />
+      {dose && (
+        <div className="rounded-xl bg-gray-50 p-3 text-sm">
+          <div className="font-medium text-gray-800">{dose.name}</div>
+          <div className="mt-1 text-gray-600">{formatSingleIngredientPreview(dose)}</div>
+          {dose.warnings.map((w) => (
+            <p key={w} className="mt-1 flex items-center gap-1 text-xs text-amber-700">
+              <TriangleAlert size={12} /> {w}
+            </p>
+          ))}
+        </div>
+      )}
+      <div className="max-h-[40vh] space-y-1 overflow-y-auto">
+        {options.map((opt) => {
+          const on = pick?.ingredientId === opt.ingredientId && pick?.productId === opt.productId;
+          const ingredient = ing.get(opt.ingredientId);
+          const product = opt.productId ? products.get(opt.productId) : undefined;
+          return (
+            <button
+              key={`${opt.ingredientId}:${opt.productId ?? ""}`}
+              type="button"
+              onClick={() => onPick({ ingredientId: opt.ingredientId, productId: opt.productId })}
+              className={cn(
+                "flex w-full items-center justify-between rounded-xl px-3 py-2 text-left ring-1",
+                on ? "bg-brand-50 ring-brand-400" : "ring-transparent hover:bg-gray-50",
+              )}
+            >
+              <span className="text-sm">
+                {opt.name}
+                {opt.inStock && (
+                  <span className="ml-2 text-[11px] text-emerald-700">库存 {stockQtyText(opt.stockG, product, ingredient)}</span>
+                )}
+              </span>
+              <span className="text-[11px] text-gray-400">{CATEGORY_LABEL[ingredient?.category ?? "other"]}</span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="flex justify-end gap-2">
+        <Button variant="ghost" onClick={onBack}>
+          返回
+        </Button>
+        <Button disabled={!pick} onClick={() => pick && onConfirm(pick.ingredientId, pick.productId)}>
+          记下来
+        </Button>
+      </div>
+    </div>
   );
 }

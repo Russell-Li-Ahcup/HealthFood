@@ -24,6 +24,7 @@ describe("availability", () => {
         { ingredientId: "oats", grams: 80 },
         { ingredientId: "milk", grams: 200 },
       ],
+      dishes: [],
       updatedAt: "",
     };
     const miss = shortagesForMeal(entry, inventory, [], [entry], ing);
@@ -32,8 +33,8 @@ describe("availability", () => {
   });
 
   it("orders meals within a day", () => {
-    const a: MealEntry = { id: "a", date: "2026-11-09", mealType: "lunch", kind: "home", scale: 1, locked: false, eaten: false, items: [], updatedAt: "" };
-    const b: MealEntry = { id: "b", date: "2026-11-09", mealType: "breakfast", kind: "home", scale: 1, locked: false, eaten: false, items: [], updatedAt: "" };
+    const a: MealEntry = { id: "a", date: "2026-11-09", mealType: "lunch", kind: "home", scale: 1, locked: false, eaten: false, items: [], dishes: [], updatedAt: "" };
+    const b: MealEntry = { id: "b", date: "2026-11-09", mealType: "breakfast", kind: "home", scale: 1, locked: false, eaten: false, items: [], dishes: [], updatedAt: "" };
     expect(entrySortKey(b) < entrySortKey(a)).toBe(true);
   });
 
@@ -47,7 +48,7 @@ describe("availability", () => {
     expect(recipeFitsStock([{ ingredientId: "oats", grams: 120 }], stock, ing)).toBe(false);
     const left = new Map(stock);
     const miss = mealStockShortages(
-      { id: "x", date: "d", mealType: "breakfast", kind: "home", scale: 1, locked: false, eaten: false, items: [{ ingredientId: "oats", grams: 120 }], updatedAt: "" },
+      { id: "x", date: "d", mealType: "breakfast", kind: "home", scale: 1, locked: false, eaten: false, items: [{ ingredientId: "oats", grams: 120 }], dishes: [], updatedAt: "" },
       left,
       ing,
     );

@@ -33,7 +33,7 @@ function lot(partial: Partial<InventoryItem> & Pick<InventoryItem, "id">): Inven
 }
 
 function meal(items: MealEntry["items"]): MealEntry {
-  return { id: "d_lunch", date: "2026-10-16", mealType: "lunch", kind: "home", scale: 1, locked: false, eaten: true, items, updatedAt: EPOCH };
+  return { id: "d_lunch", date: "2026-10-16", mealType: "lunch", kind: "home", scale: 1, locked: false, eaten: true, items, dishes: [], updatedAt: EPOCH };
 }
 
 describe("consumeForEntry", () => {

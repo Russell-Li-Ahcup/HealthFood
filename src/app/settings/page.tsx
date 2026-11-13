@@ -54,7 +54,7 @@ export default function SettingsPage() {
               ...s,
               mealsPerDay: n,
               mealSplit: defaultMealSplit(n),
-              mealTimes: { ...defaultMealTimesFor(n), ...s.mealTimes },
+              mealTimes: { ...defaultMealTimesFor(n), ...s.mealTimes } as NonNullable<Settings["mealTimes"]>,
               mealSplitCustomized: n !== MODE_CONFIG[mode].defaultMealsPerDay,
             })
           }
@@ -82,7 +82,7 @@ export default function SettingsPage() {
                       onChange={(e) =>
                         setS({
                           ...s,
-                          mealTimes: { ...defaultMealTimesFor(s.mealsPerDay), ...s.mealTimes, [m]: { ...times, start: e.target.value } },
+                          mealTimes: { ...defaultMealTimesFor(s.mealsPerDay), ...s.mealTimes, [m]: { ...times, start: e.target.value } } as NonNullable<Settings["mealTimes"]>,
                         })
                       }
                     />
@@ -94,7 +94,7 @@ export default function SettingsPage() {
                       onChange={(e) =>
                         setS({
                           ...s,
-                          mealTimes: { ...defaultMealTimesFor(s.mealsPerDay), ...s.mealTimes, [m]: { ...times, end: e.target.value } },
+                          mealTimes: { ...defaultMealTimesFor(s.mealsPerDay), ...s.mealTimes, [m]: { ...times, end: e.target.value } } as NonNullable<Settings["mealTimes"]>,
                         })
                       }
                     />

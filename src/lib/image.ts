@@ -160,7 +160,10 @@ async function shrinkPhotoList<T extends ShrinkProduct>(product: T, now: string)
     productPhotos = nextPhotos;
   }
   const packed = productPhotos?.length ? packProductPhotos(productPhotos as import("@/lib/schema/data").ProductPhotoItem[]) : {};
-  const cover = packed.image ?? image ?? productCoverImage({ image, productPhotos });
+  const cover =
+    packed.image ??
+    image ??
+    productCoverImage({ image, productPhotos: productPhotos as import("@/lib/schema/data").ProductPhotoItem[] | undefined });
   if (!changed) return { product, changed: false };
   return { product: { ...product, ...packed, image: cover, productPhotos: packed.productPhotos ?? productPhotos, updatedAt: now }, changed: true };
 }

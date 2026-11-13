@@ -43,7 +43,7 @@ export function inferPiecesPerPack(name: string): number | undefined {
 }
 
 export function defaultCountWeightG(unit: Product["countUnit"], ingredient?: Ingredient): number | undefined {
-  if (ingredient?.purchaseUnit === unit && ingredient.unitWeightG > 1) return ingredient.unitWeightG;
+  if (ingredient && ingredient.purchaseUnit === unit && ingredient.unitWeightG > 1) return ingredient.unitWeightG;
   if (unit === "根") return 120;
   if (unit === "个") return 80;
   if (unit === "片") return 35;

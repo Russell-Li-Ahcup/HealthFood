@@ -41,16 +41,16 @@ export default function IngredientsPage() {
   return (
     <div className="space-y-4">
       <PageTitle
-        title="食材库"
-        subtitle="营养按每 100g 可食部填写；采购单位、单位重量和保质期决定采购数量与提醒"
+        title="原料库"
+        subtitle="原料是分类（鸡翅、鸡蛋），不含品牌。采购商品归到原料后，菜品按原料配方即可互换品牌货"
         action={
           <Button onClick={() => setEditing("new")}>
-            <Plus size={16} /> 添加食材
+            <Plus size={16} /> 添加原料
           </Button>
         }
       />
       <div className="flex flex-wrap gap-2">
-        <Input placeholder="搜索食材" value={query} onChange={(e) => setQuery(e.target.value)} className="max-w-56" />
+        <Input placeholder="搜索原料" value={query} onChange={(e) => setQuery(e.target.value)} className="max-w-56" />
         <div className="flex flex-wrap gap-1">
           {(["all", ...CATEGORIES] as const).map((c) => (
             <button
@@ -111,7 +111,7 @@ export default function IngredientsPage() {
             ))}
           </tbody>
         </table>
-        {list.length === 0 && <p className="p-6 text-center text-sm text-gray-400">没有找到食材</p>}
+        {list.length === 0 && <p className="p-6 text-center text-sm text-gray-400">没有找到原料</p>}
       </Card>
       {editing && <IngredientEditor item={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
     </div>
@@ -145,7 +145,7 @@ function IngredientEditor({ item, onClose }: { item: Ingredient | null; onClose:
   };
 
   return (
-    <Modal open onClose={onClose} title={item ? `编辑：${item.name}` : "添加食材"} wide>
+    <Modal open onClose={onClose} title={item ? `编辑：${item.name}` : "添加原料"} wide>
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label="名称" className="sm:col-span-2">
           <Input value={f.name} onChange={(e) => set("name", e.target.value)} placeholder="例如：鸡胸肉" />
