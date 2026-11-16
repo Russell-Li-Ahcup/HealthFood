@@ -1,8 +1,9 @@
 "use client";
 
-import { addDaysKey, enumerateDays, todayKey, weekStartOf } from "@/lib/dates";
+import { addDaysKey, diffDays, enumerateDays, todayKey, weekStartOf } from "@/lib/dates";
 import { shortagesForMeal } from "@/lib/inventory/availability";
 import { consumeForEntry } from "@/lib/inventory/consume";
+import { resolveShelfLifeDays } from "@/lib/inventory/shelf-life";
 import { effectiveFiberStyle } from "@/lib/nutrition/fiber";
 import { defaultMealSplit, MEALS_FOR_COUNT, MODE_CONFIG } from "@/lib/nutrition/modes";
 import { scaleItems } from "@/lib/nutrition/recipe";
@@ -688,7 +689,12 @@ export async function completeTrip(tripId: string, items: ShoppingItem[], purcha
         const ingredientId = i.ingredientId || product?.ingredientId;
         const ingredient = ingredientId ? ing.get(ingredientId) : undefined;
         const quantityG = lotQuantityG(i, product, ingredient);
-        const days = i.freeze ? (ingredient ? usableDays(ingredient) : 90) : (ingredient?.shelfLifeDays ?? 7);
+        const storage: StorageType = i.freeze ? "freezer" : (ingredient?.storage ?? "fridge");
+        const { days } = resolveShelfLifeDays({
+          ingredient,
+          storage,
+          userDays: i.shelfLifeDays,
+        });
         return {
           id: generateId(),
           productId: i.productId || product?.id,
@@ -697,7 +703,8 @@ export async function completeTrip(tripId: string, items: ShoppingItem[], purcha
           packG: i.packG ?? product?.packG,
           purchasedAt,
           expiresAt: addDaysKey(purchasedAt, days),
-          storage: i.freeze ? ("freezer" as const) : (ingredient?.storage ?? "fridge"),
+          shelfLifeDays: days,
+          storage,
           sourceTripId: tripId,
           status: "active" as const,
         };
@@ -774,7 +781,8 @@ export async function saveInventoryLot(input: {
   quantityG: number;
   packG?: number;
   purchasedAt: string;
-  expiresAt: string;
+  expiresAt?: string;
+  shelfLifeDays?: number;
   storage: StorageType;
   sourceTripId?: string;
 }) {
@@ -790,6 +798,25 @@ export async function saveInventoryLot(input: {
       ingredientId = saved.ingredientId ?? ingredientId;
       packG = saved.packG ?? packG;
     }
+    const ingredient = ingredientId ? data.ingredients.find((x) => x.id === ingredientId) : undefined;
+    let expiresAt: string;
+    let shelfLifeDays: number;
+    if (input.shelfLifeDays !== undefined) {
+      const { days } = resolveShelfLifeDays({
+        ingredient,
+        storage: input.storage,
+        userDays: input.shelfLifeDays,
+      });
+      shelfLifeDays = days;
+      expiresAt = input.expiresAt ?? addDaysKey(input.purchasedAt, days);
+    } else if (input.expiresAt !== undefined) {
+      expiresAt = input.expiresAt;
+      shelfLifeDays = Math.max(1, Math.round(diffDays(expiresAt, input.purchasedAt)));
+    } else {
+      const { days } = resolveShelfLifeDays({ ingredient, storage: input.storage });
+      shelfLifeDays = days;
+      expiresAt = addDaysKey(input.purchasedAt, days);
+    }
     return upsertIn(
       data,
       "inventory",
@@ -801,7 +828,8 @@ export async function saveInventoryLot(input: {
           quantityG: input.quantityG,
           packG,
           purchasedAt: input.purchasedAt,
-          expiresAt: input.expiresAt,
+          expiresAt,
+          shelfLifeDays,
           storage: input.storage,
           sourceTripId: input.sourceTripId,
           status: "active",

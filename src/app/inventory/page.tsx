@@ -5,7 +5,6 @@
 import { Plus, Snowflake, Trash2, CheckCheck, Pencil } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Badge, Button, Card, cn, Empty, Field, Input, Modal, NumberInput, PageTitle, Segmented, Select } from "@/components/ui";
-import { usableDays } from "@/lib/planner/generate";
 import { saveInventoryLot } from "@/lib/actions";
 import { addDaysKey, diffDays, formatDay, todayKey, weekStartOf } from "@/lib/dates";
 import { serveStyle } from "@/lib/food/serve";
@@ -13,6 +12,12 @@ import { productWholePackOnly } from "@/lib/product-count";
 import { formatPackSize, packPurchaseLabel, productPackUnit } from "@/lib/product-pack";
 import { fmtGrams, useIngredientMap, useProductMap } from "@/lib/hooks";
 import { daysLeft, EXPIRY_STYLE, expiryLevel } from "@/lib/inventory/expiry";
+import {
+  defaultShelfLifeDays,
+  resolveShelfLifeDays,
+  shelfLifeDaysFromLot,
+  tierDefaultHint,
+} from "@/lib/inventory/shelf-life";
 import { stockName, stockQtyText } from "@/lib/inventory/label";
 import { generateId, STORAGE_LABEL, type InventoryItem, type Product, type StorageType } from "@/lib/schema/data";
 import { CycleMacroStockCard } from "@/components/cycle-macro-stock";
@@ -79,6 +84,7 @@ export default function InventoryPage() {
                 const ingredient = item.ingredientId ? ing.get(item.ingredientId) : product?.ingredientId ? ing.get(product.ingredientId) : undefined;
                 const d = daysLeft(item.expiresAt, today);
                 const level = expiryLevel(item.expiresAt, today);
+                const lotDays = shelfLifeDaysFromLot(item);
                 return (
                   <li key={item.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
                     {product ? <ProductPhotoPreview product={product} name={product.name} size="sm" /> : null}
@@ -88,7 +94,7 @@ export default function InventoryPage() {
                         {item.storage === "freezer" && <Snowflake size={14} className="text-sky-500" />}
                       </div>
                       <div className="text-xs text-gray-400">
-                        {STORAGE_LABEL[item.storage]} · {formatDay(item.purchasedAt)} 买入 · {formatDay(item.expiresAt)} 到期
+                        {STORAGE_LABEL[item.storage]} · {formatDay(item.purchasedAt)} 买入 · 保质 {lotDays} 天 · {formatDay(item.expiresAt)} 到期
                       </div>
                     </div>
                     <span className="text-sm font-medium">{stockQtyText(item.quantityG, product, ingredient)}</span>
@@ -168,9 +174,24 @@ function InventoryEditor({ item, onClose }: { item: InventoryItem | null; onClos
   const [amount, setAmount] = useState<number | undefined>(item ? style.fromGrams(item.quantityG) : style.defaultAmount);
   const [purchasedAt, setPurchasedAt] = useState(item?.purchasedAt ?? today);
   const [storage, setStorage] = useState<StorageType>(item?.storage ?? ingredient?.storage ?? "fridge");
-  const autoExpiry = ingredient ? addDaysKey(purchasedAt, storage === "freezer" ? usableDays(ingredient) : ingredient.shelfLifeDays) : addDaysKey(purchasedAt, 7);
-  const [expiresAt, setExpiresAt] = useState(item?.expiresAt ?? "");
+  const defaultDays = defaultShelfLifeDays(ingredient, storage);
+  const [userDays, setUserDays] = useState<number | undefined>(() =>
+    item ? shelfLifeDaysFromLot(item) : undefined,
+  );
+  const [expiresAt, setExpiresAt] = useState(
+    () => item?.expiresAt ?? addDaysKey(item?.purchasedAt ?? today, item ? shelfLifeDaysFromLot(item) : defaultShelfLifeDays(undefined, "fridge")),
+  );
   const hits = query.trim() ? searchProducts(catalog, query).slice(0, 6) : catalog.slice(0, 6);
+
+  const displayExpiry = expiresAt;
+  const shelfPreview = useMemo(
+    () => resolveShelfLifeDays({ ingredient, storage, userDays: userDays }),
+    [ingredient, storage, userDays],
+  );
+
+  const syncExpiryFromDays = (pAt: string, days: number | undefined, def: number) => {
+    setExpiresAt(addDaysKey(pAt, days ?? def));
+  };
 
   const grams = amount && amount > 0 ? style.toGrams(amount) : 0;
   const pick = (p: Product) => {
@@ -180,7 +201,10 @@ function InventoryEditor({ item, onClose }: { item: InventoryItem | null; onClos
     const next = serveStyle(p, p.ingredientId ? ing.get(p.ingredientId) : undefined);
     setAmount(productWholePackOnly(p) && p.packG ? next.fromGrams(p.packG) : next.defaultAmount);
     setStorage(p.ingredientId ? (ing.get(p.ingredientId)?.storage ?? "fridge") : "fridge");
-    setExpiresAt("");
+    const st = p.ingredientId ? (ing.get(p.ingredientId)?.storage ?? "fridge") : "fridge";
+    const ingr = p.ingredientId ? ing.get(p.ingredientId) : undefined;
+    setUserDays(undefined);
+    syncExpiryFromDays(purchasedAt, undefined, defaultShelfLifeDays(ingr, st));
   };
 
   const save = async () => {
@@ -214,7 +238,8 @@ function InventoryEditor({ item, onClose }: { item: InventoryItem | null; onClos
       quantityG: grams,
       packG: product?.packG,
       purchasedAt,
-      expiresAt: expiresAt || autoExpiry,
+      shelfLifeDays: userDays,
+      expiresAt,
       storage,
       sourceTripId: item?.sourceTripId,
     });
@@ -244,9 +269,12 @@ function InventoryEditor({ item, onClose }: { item: InventoryItem | null; onClos
           <Select
             value={ingredientId}
             onChange={(e) => {
-              setIngredientId(e.target.value);
-              setStorage(ing.get(e.target.value)?.storage ?? "fridge");
-              setExpiresAt("");
+              const id = e.target.value;
+              const nextStorage = ing.get(id)?.storage ?? "fridge";
+              setIngredientId(id);
+              setStorage(nextStorage);
+              setUserDays(undefined);
+              syncExpiryFromDays(purchasedAt, undefined, defaultShelfLifeDays(ing.get(id), nextStorage));
             }}
           >
             <option value="">先不对应</option>
@@ -292,8 +320,10 @@ function InventoryEditor({ item, onClose }: { item: InventoryItem | null; onClos
           <Select
             value={storage}
             onChange={(e) => {
-              setStorage(e.target.value as StorageType);
-              setExpiresAt("");
+              const nextStorage = e.target.value as StorageType;
+              setStorage(nextStorage);
+              setUserDays(undefined);
+              syncExpiryFromDays(purchasedAt, undefined, defaultShelfLifeDays(ingredient, nextStorage));
             }}
           >
             {Object.entries(STORAGE_LABEL).map(([k, v]) => (
@@ -308,13 +338,46 @@ function InventoryEditor({ item, onClose }: { item: InventoryItem | null; onClos
             type="date"
             value={purchasedAt}
             onChange={(e) => {
-              setPurchasedAt(e.target.value);
-              setExpiresAt("");
+              const pAt = e.target.value;
+              setPurchasedAt(pAt);
+              syncExpiryFromDays(pAt, userDays, defaultDays);
             }}
           />
         </Field>
-        <Field label="到期日期" hint={`按保质期自动推算为 ${autoExpiry}，可手动修改（剩余 ${diffDays(expiresAt || autoExpiry, today)} 天）`}>
-          <Input type="date" value={expiresAt || autoExpiry} onChange={(e) => setExpiresAt(e.target.value)} />
+        <Field
+          label="保质期（天）"
+          hint={tierDefaultHint(shelfPreview.tier, defaultDays)}
+          className="sm:col-span-2"
+        >
+          <NumberInput
+            value={userDays}
+            onChange={(v) => {
+              const next = v !== undefined && v >= 1 ? Math.round(v) : undefined;
+              setUserDays(next);
+              syncExpiryFromDays(purchasedAt, next, defaultDays);
+            }}
+            placeholder={`默认 ${defaultDays} 天`}
+          />
+          {shelfPreview.warnings.map((w) => (
+            <p key={w} className="mt-1.5 text-xs text-amber-800">
+              {w}
+            </p>
+          ))}
+        </Field>
+        <Field
+          label="到期日期"
+          hint={`剩余 ${diffDays(displayExpiry, today)} 天；改日期会同步上面的天数`}
+          className="sm:col-span-2"
+        >
+          <Input
+            type="date"
+            value={displayExpiry}
+            onChange={(e) => {
+              const next = e.target.value;
+              setExpiresAt(next);
+              setUserDays(Math.max(1, diffDays(next, purchasedAt)));
+            }}
+          />
         </Field>
       </div>
       <div className="mt-4 flex justify-end gap-2">

@@ -45,6 +45,7 @@ import {
   type PackUnit,
 } from "@/lib/product-pack";
 import { packProductPhotos, productPhotosList } from "@/lib/product-photos";
+import { defaultShelfLifeDays, resolveShelfLifeDays } from "@/lib/inventory/shelf-life";
 import { StorageSpaceEditor } from "@/components/settings-editors";
 import { Badge, Button, Card, cn, Empty, Field, Input, Modal, NumberInput, PageTitle, Segmented, Select } from "@/components/ui";
 import {
@@ -1180,7 +1181,7 @@ function CompleteTripModal({
   return (
     <Modal open onClose={onClose} title="完成采购" wide>
       <p className="mb-3 text-sm text-gray-500">
-        核对数量（没买的填 0）。买时应已对照各行「到期至少」日期；入库到期日会按食材保质期自动推算，可在库存里改。
+        核对数量（没买的填 0）。可按包装上剩余保质期填写「保质（天）」，留空则按食材库默认入库；也可之后在库存里改。
       </p>
       <Field label="采购日期" className="mb-3 max-w-48">
         <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
@@ -1188,35 +1189,67 @@ function CompleteTripModal({
       <div className="max-h-[50vh] space-y-1 overflow-y-auto">
         {items.map((i) => {
           const product = i.productId ? products.get(i.productId) : undefined;
+          const ingredient = i.ingredientId ? ing.get(i.ingredientId) : product?.ingredientId ? ing.get(product.ingredientId) : undefined;
+          const storage = i.freeze ? "freezer" : (ingredient?.storage ?? "fridge");
+          const defDays = defaultShelfLifeDays(ingredient, storage);
+          const shelfLife = resolveShelfLifeDays({ ingredient, storage, userDays: i.shelfLifeDays });
           const shelf = shelfGuideForItem(i, { ...trip, date }, product, ing, entries);
           return (
             <div key={itemKey(i)} className="rounded-lg px-2 py-1.5 hover:bg-gray-50">
               <div className="flex items-center gap-3">
                 {product ? <ProductPhotoPreview product={product} name={product.name} size="sm" /> : <ProductPhotoPreview name="" size="sm" />}
-                <span className="flex-1 text-sm">
+                <span className="min-w-0 flex-1 text-sm">
                   {product?.name ?? "商品"}
-                  <span className="ml-2 text-xs text-gray-400">{FRIDGE_SLOT_LABEL[slotFor(i.ingredientId ? ing.get(i.ingredientId) : undefined, i.freeze)]}</span>
+                  <span className="ml-2 text-xs text-gray-400">{FRIDGE_SLOT_LABEL[slotFor(ingredient, i.freeze)]}</span>
                 </span>
+                {i.buyQty > 0 && (
+                  <div className="flex w-24 flex-col items-end">
+                    <span className="text-[10px] text-gray-400">保质(天)</span>
+                    <NumberInput
+                      value={i.shelfLifeDays}
+                      onChange={(v) =>
+                        setItems((list) =>
+                          list.map((x) =>
+                            itemKey(x) !== itemKey(i)
+                              ? x
+                              : { ...x, shelfLifeDays: v !== undefined && v >= 1 ? Math.round(v) : undefined },
+                          ),
+                        )
+                      }
+                      className="!h-8 w-full"
+                      placeholder={`${defDays}`}
+                    />
+                  </div>
+                )}
                 <NumberInput
-                value={i.buyQty}
-                onChange={(v) =>
-                  setItems((list) =>
-                    list.map((x) => {
-                      if (itemKey(x) !== itemKey(i)) return x;
-                      const buyQty = v ?? 0;
-                      const packG = x.packG ?? product?.packG;
-                      const ingredient = i.ingredientId ? ing.get(i.ingredientId) : product?.ingredientId ? ing.get(product.ingredientId) : undefined;
-                      const buyG = product ? buyGForQty(product, buyQty, ingredient) : packG ? buyQty * packG : 0;
-                      return { ...x, buyQty, buyG };
-                    }),
-                  )
-                }
-                className="!h-8 w-24"
-              />
+                  value={i.buyQty}
+                  onChange={(v) =>
+                    setItems((list) =>
+                      list.map((x) => {
+                        if (itemKey(x) !== itemKey(i)) return x;
+                        const buyQty = v ?? 0;
+                        const packG = x.packG ?? product?.packG;
+                        const buyG = product ? buyGForQty(product, buyQty, ingredient) : packG ? buyQty * packG : 0;
+                        return { ...x, buyQty, buyG };
+                      }),
+                    )
+                  }
+                  className="!h-8 w-24"
+                />
                 <span className="w-10 text-xs text-gray-500">
                   {i.packG || product?.packG || product?.buyMode === "count" ? buyQtyUnitLabel(product) : "件"}
                 </span>
               </div>
+              {i.buyQty > 0 && (
+                <p className="mt-1 pl-14 text-[11px] text-gray-500">
+                  入库默认 {defDays} 天{shelf.usedDefault ? "。" : `，按你填的 ${shelf.days} 天。`}
+                </p>
+              )}
+              {shelf.warnings.map((w) => (
+                <p key={w} className="mt-0.5 pl-14 text-[11px] text-amber-800">
+                  {w}
+                </p>
+              ))}
               {shelf && <p className="mt-1 pl-14 text-[11px] text-emerald-800">{shelf.shopLine}</p>}
             </div>
           );

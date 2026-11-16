@@ -266,6 +266,8 @@ export const ShoppingItemSchema = z.object({
   checked: z.boolean().default(false),
   freeze: z.boolean().default(false),
   warning: z.string().optional(),
+  /** 完成采购时填的入库保质期（天）；未填按食材默认策略。 */
+  shelfLifeDays: z.number().int().min(1).optional(),
 });
 export type ShoppingItem = z.infer<typeof ShoppingItemSchema>;
 
@@ -290,6 +292,8 @@ export const InventoryItemSchema = z.object({
   packG: z.number().positive().optional(),
   purchasedAt: z.string(),
   expiresAt: z.string(),
+  /** 入库采用的保质期天数；改购买日时可据此重算到期日。 */
+  shelfLifeDays: z.number().int().min(1).optional(),
   storage: z.enum(STORAGE_TYPES),
   sourceTripId: z.string().optional(),
   status: z.enum(["active", "used", "discarded"]),
