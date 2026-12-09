@@ -1,5 +1,14 @@
 import { applyProductImageChange } from "@/lib/product-image";
-import type { Product } from "@/lib/schema/data";
+import {
+  defaultCountWeightG,
+  inferBuyMode,
+  inferCountUnit,
+  inferPiecesPerPack,
+  inferPortionStyle,
+} from "@/lib/product-count";
+import { defaultPackAmount, inferPackUnit } from "@/lib/product-pack";
+import { packProductPhotos } from "@/lib/product-photos";
+import { generateId, type Ingredient, type Product } from "@/lib/schema/data";
 
 export function normalizeProductName(name: string) {
   return name.trim().toLowerCase().replace(/\s+/g, " ");
@@ -19,6 +28,40 @@ export function searchProducts(products: Product[], query: string): Product[] {
     const hay = `${normalizeProductName(p.name)} ${normalizeProductName(p.store ?? "")}`;
     return hay.includes(n);
   });
+}
+
+export function searchIngredients(ingredients: Ingredient[], query: string): Ingredient[] {
+  const n = normalizeProductName(query);
+  const sorted = [...ingredients].sort((a, b) => a.name.localeCompare(b.name, "zh"));
+  if (!n) return sorted;
+  return sorted.filter((i) => normalizeProductName(i.name).includes(n) || normalizeProductName(i.category).includes(n));
+}
+
+/** 输入新名字时建一条简略商品档案，细节可稍后补全。 */
+export function draftProductFromName(name: string, image?: string): Omit<Product, "updatedAt"> {
+  const packed = image ? packProductPhotos([{ role: "brand", dataUrl: image }]) : {};
+  const unit = inferPackUnit(name);
+  const buyMode = inferBuyMode(name);
+  const countUnit = inferCountUnit(name);
+  const countWeightG = countUnit ? defaultCountWeightG(countUnit) : undefined;
+  const piecesPerPack = buyMode === "pack" ? inferPiecesPerPack(name) : undefined;
+  const portionStyle = inferPortionStyle(name, { buyMode, piecesPerPack });
+  return {
+    id: generateId(),
+    name: name.trim(),
+    ...packed,
+    packUnit: buyMode === "count" ? "g" : unit,
+    packPurchaseUnit: unit === "ml" ? "瓶" : "包",
+    packG: buyMode === "count" ? countWeightG : defaultPackAmount(unit),
+    buyMode,
+    countUnit: countUnit ?? (piecesPerPack ? "片" : undefined),
+    countWeightG: buyMode === "count" ? countWeightG : undefined,
+    piecesPerPack,
+    portionStyle: piecesPerPack ? "portionable" : portionStyle,
+    repeat: true,
+    boughtCount: 0,
+    imageRev: 0,
+  };
 }
 
 /** 最近买过的排最前，方便下次直接翻出来。 */

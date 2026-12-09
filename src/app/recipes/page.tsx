@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import { Badge, Button, Card, cn, Field, Input, Modal, NumberInput, PageTitle, Select } from "@/components/ui";
 import { fmt, useIngredientMap } from "@/lib/hooks";
 import { itemsNutrients } from "@/lib/nutrition/recipe";
+import { nonSnackIngredients } from "@/lib/nutrition/snack";
 import { generateId, isUserRecipe, MEAL_LABEL, type Recipe, type RecipeItem } from "@/lib/schema/data";
 import { useDataStore } from "@/lib/store/data-store";
 
@@ -134,6 +135,7 @@ function RecipeEditor({ recipe, onClose }: { recipe: Recipe | null; onClose: () 
   const [guideNotes, setGuideNotes] = useState(recipe?.guideNotes ?? "");
   const [adding, setAdding] = useState("");
   const n = itemsNutrients(items, ing);
+  const nonSnack = nonSnackIngredients(items, ing);
   const valid = name.trim() && mealTypes.length > 0 && items.length > 0 && items.every((i) => i.grams > 0);
 
   const save = async () => {
@@ -191,6 +193,9 @@ function RecipeEditor({ recipe, onClose }: { recipe: Recipe | null; onClose: () 
               </button>
             ))}
           </div>
+          {nonSnack.length > 0 && mealTypes.includes("snack") && (
+            <p className="mt-1 text-xs text-amber-700">含{nonSnack.join("、")}：肉类/主食一般不作加餐，排餐时会跳过。</p>
+          )}
         </div>
         <div>
           <div className="mb-1 text-sm font-medium text-gray-700">标签（影响模式偏好）</div>

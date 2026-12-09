@@ -106,7 +106,7 @@ export default function Dashboard() {
           <Card title="今天吃什么" className="lg:col-span-2">
             <div className="grid gap-2 sm:grid-cols-2">
               {todayView?.entries.map((e) => (
-                <MealCell key={e.id} entry={e} tripDates={tripDates} compact />
+                <MealCell key={e.id} entry={e} tripDates={tripDates} compact dayTargetKcal={todayView?.targetKcal} />
               ))}
             </div>
             {todayView?.budget.notes.map((n) => (

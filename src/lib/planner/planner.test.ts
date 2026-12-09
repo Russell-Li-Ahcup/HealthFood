@@ -3,7 +3,7 @@ import { presetIngredients, presetRecipes } from "@/data/presets";
 import { shortagesForMeal } from "@/lib/inventory/availability";
 import { itemsNutrients } from "@/lib/nutrition/recipe";
 import { defaultSettings, type MealEntry, type Recipe } from "@/lib/schema/data";
-import { buildTrips, packsFor, roundPurchase } from "@/lib/shopping/demand";
+import { buildTrips, buyGForLooseQty, buyQtyForLooseGrams, packsFor, roundPurchase } from "@/lib/shopping/demand";
 import { shoppingCycle, shoppingDates } from "@/lib/shopping/schedule";
 import { computeDayBudgets } from "./eatOut";
 import { dayNutrients, generateWeek, type PlanInput } from "./generate";
@@ -46,6 +46,22 @@ describe("generateWeek", () => {
     for (const date of new Set(week.map((e) => e.date))) {
       const kcal = dayNutrients(week.filter((e) => e.date === date), ingMap).kcal;
       expect(Math.abs(kcal - daily.kcal) / daily.kcal).toBeLessThan(0.25);
+    }
+  });
+
+  it("keeps meat, seafood and staple grains out of snack slots", () => {
+    const staples = new Set(["p-rice", "p-brown_rice", "p-noodles", "p-mantou", "p-potato"]);
+    const five = { ...defaultSettings(now), mealsPerDay: 5 as const, mealSplit: { breakfast: 0.22, lunch: 0.28, snack: 0.12, dinner: 0.26, snack2: 0.12 } };
+    for (const week of [generateWeek(input()), generateWeek(input({ settings: five, seed: 3 }))]) {
+      const snacks = week.filter((e) => e.mealType === "snack" || e.mealType === "snack2");
+      expect(snacks.length).toBeGreaterThan(0);
+      for (const e of snacks) {
+        expect(e.dishes.length).toBeLessThanOrEqual(2);
+        for (const item of e.items) {
+          const cat = ingMap.get(item.ingredientId)?.category;
+          expect(cat === "meat" || cat === "seafood" || staples.has(item.ingredientId)).toBe(false);
+        }
+      }
     }
   });
 
@@ -168,6 +184,71 @@ describe("shopping", () => {
     expect(line!.buyQty).toBeGreaterThanOrEqual(1);
   });
 
+  it("keeps a manual loose ingredient line even if the meal plan does not need it", () => {
+    const trips = buildTrips({
+      tripDates: ["2026-10-12"],
+      entries: [],
+      ingredients,
+      products: [],
+      inventory: [],
+      existingTrips: [
+        {
+          id: "trip_2026-10-12",
+          date: "2026-10-12",
+          coversFrom: "2026-10-12",
+          coversTo: "2026-10-18",
+          status: "planned",
+          items: [
+            {
+              ingredientId: "p-tomato",
+              needG: 0,
+              buyQty: 300,
+              buyUnit: "g",
+              buyG: 300,
+              manual: true,
+              qtyLocked: true,
+              checked: false,
+              freeze: false,
+            },
+          ],
+          updatedAt: now,
+        },
+      ],
+      today: "2026-10-12",
+      now,
+    });
+    const line = trips[0].items.find((i) => i.ingredientId === "p-tomato" && !i.productId);
+    expect(line).toBeTruthy();
+    expect(line!.buyQty).toBe(300);
+    expect(line!.manual).toBe(true);
+  });
+
+  it("keeps a product without an ingredient link", () => {
+    const product = { id: "cola", name: "可乐", packG: 330, repeat: false, boughtCount: 0, updatedAt: now };
+    const trips = buildTrips({
+      tripDates: ["2026-10-12"],
+      entries: [],
+      ingredients,
+      products: [product],
+      inventory: [],
+      existingTrips: [
+        {
+          id: "trip_2026-10-12",
+          date: "2026-10-12",
+          coversFrom: "2026-10-12",
+          coversTo: "2026-10-18",
+          status: "planned",
+          items: [{ productId: "cola", needG: 0, buyQty: 1, buyUnit: "瓶", buyG: 330, packG: 330, manual: true, checked: false, freeze: false }],
+          updatedAt: now,
+        },
+      ],
+      today: "2026-10-12",
+      now,
+    });
+    expect(trips[0].items.map((i) => i.productId)).toEqual(["cola"]);
+    expect(trips[0].items[0].ingredientId).toBeUndefined();
+  });
+
   it("keeps a product the user added even if the meal plan does not need it", () => {
     const product = { id: "x", name: "Lidl Spare Ribs", packG: 400, repeat: false, boughtCount: 0, updatedAt: now };
     const trips = buildTrips({
@@ -197,6 +278,8 @@ describe("shopping", () => {
     expect(roundPurchase(130, ingMap.get("p-egg")!)).toMatchObject({ buyQty: 3, buyUnit: "个" });
     expect(roundPurchase(120, ingMap.get("p-chicken_breast")!)).toMatchObject({ buyG: 250 });
     expect(roundPurchase(420, ingMap.get("p-chicken_breast")!)).toMatchObject({ buyG: 450 });
+    expect(buyQtyForLooseGrams(ingMap.get("p-chicken_breast")!, 300)).toBe(300);
+    expect(buyGForLooseQty(ingMap.get("p-egg")!, 3)).toBe(171);
   });
 
   it("builds a trip covering meals until the next trip and subtracts inventory", () => {

@@ -36,7 +36,7 @@ export function roundSingleIngredientGrams(grams: number, ingredient: Ingredient
   return Math.min(SINGLE_INGREDIENT_MAX_G, rounded);
 }
 
-function mealSlotTarget(daily: Nutrients, split: Record<string, number>, mealType: MealType): Nutrients {
+export function mealSlotTarget(daily: Nutrients, split: Record<string, number>, mealType: MealType): Nutrients {
   const byMeal = mealTargets(daily, split);
   return byMeal[mealType] ?? scaleNutrients(daily, 0);
 }

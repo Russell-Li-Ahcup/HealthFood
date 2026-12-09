@@ -8,12 +8,14 @@ import { effectiveFiberStyle } from "@/lib/nutrition/fiber";
 import { defaultMealSplit, MEALS_FOR_COUNT, MODE_CONFIG } from "@/lib/nutrition/modes";
 import { scaleItems } from "@/lib/nutrition/recipe";
 import { doseSingleIngredient } from "@/lib/nutrition/single-ingredient";
+import { isSnackFriendly, isSnackMeal } from "@/lib/nutrition/snack";
 import { computeTargets } from "@/lib/nutrition/targets";
 import { dayNutrients, generateWeek, usableDays } from "@/lib/planner/generate";
 import { newSeed } from "@/lib/planner/random";
 import type { EatOutLevel } from "@/lib/planner/eatOut";
 import {
   generateId,
+  mealDishList,
   mealEntryId,
   syncMealFromDishes,
   type HealthData,
@@ -32,7 +34,7 @@ import { formatMealAmountInline, serveStyle } from "@/lib/food/serve";
 import { buyGForQty, shoppingBuyUnit } from "@/lib/product-count";
 import { applyProductImageChange } from "@/lib/product-image";
 import { reuseProduct } from "@/lib/shopping/catalog";
-import { buildTrips, tripId } from "@/lib/shopping/demand";
+import { buyGForLooseQty, buyQtyForLooseGrams, buildTrips, lineFromIngredient, tripId } from "@/lib/shopping/demand";
 import { cycleContaining, lastTripOnOrBefore, shoppingDates } from "@/lib/shopping/schedule";
 import { removeIn, upsertIn, useDataStore } from "@/lib/store/data-store";
 
@@ -186,7 +188,7 @@ export function syncTripsIn(d: HealthData, now: string): HealthData {
   const stale = d.shoppingTrips
     .filter((t) => {
       if (t.status !== "planned") return false;
-      if (t.items.some((i) => i.productId)) return false;
+      if (t.items.some((i) => i.productId || i.manual)) return false;
       return t.date < today || !ids.has(t.id);
     })
     .map((t) => t.id);
@@ -483,6 +485,74 @@ export async function toggleLock(entry: MealEntry) {
   await store().upsert("mealEntries", { ...entry, locked: !entry.locked });
 }
 
+function mealContent(e: MealEntry) {
+  return {
+    kind: e.kind,
+    dishes: e.dishes,
+    items: e.items,
+    recipeId: e.recipeId,
+    customName: e.customName,
+    scale: e.scale,
+    eatOutLevel: e.eatOutLevel,
+    eatOutKcal: e.eatOutKcal,
+  };
+}
+
+/** 同一天两餐整餐对调（例如午餐和晚餐互换），换完两餐都锁定。已吃的餐不动。 */
+export function swapMealsIn(d: HealthData, now: string, aId: string, bId: string): HealthData {
+  const a = d.mealEntries.find((e) => e.id === aId);
+  const b = d.mealEntries.find((e) => e.id === bId);
+  if (!a || !b || a.id === b.id || a.date !== b.date || a.eaten || b.eaten) return d;
+  const nextA: MealEntry = { ...a, ...mealContent(b), locked: true };
+  const nextB: MealEntry = { ...b, ...mealContent(a), locked: true };
+  return upsertIn(d, "mealEntries", [nextA, nextB], now);
+}
+
+export async function swapMeals(a: MealEntry, b: MealEntry) {
+  await store().update((d, now) => swapMealsIn(d, now, a.id, b.id));
+}
+
+/** 把一道菜挪到同一天的另一餐；份量不变，两餐都锁定。加餐只接受适合当加餐的菜。 */
+export function moveDishIn(d: HealthData, now: string, fromId: string, dishId: string, toMealType: MealType): HealthData {
+  const from = d.mealEntries.find((e) => e.id === fromId);
+  if (!from || from.eaten || from.kind !== "home" || from.mealType === toMealType) return d;
+  const fromDishes = mealDishList(from);
+  const dish = fromDishes.find((x) => x.id === dishId);
+  if (!dish) return d;
+  const ing = new Map(d.ingredients.map((i) => [i.id, i]));
+  if (isSnackMeal(toMealType) && !isSnackFriendly(dish.items, ing)) return d;
+
+  const toId = mealEntryId(from.date, toMealType);
+  const to = d.mealEntries.find((e) => e.id === toId);
+  if (to?.eaten) return d;
+  const toDishes = to && to.kind === "home" ? mealDishList(to) : [];
+
+  const rest = fromDishes.filter((x) => x.id !== dishId);
+  const nextFrom = syncMealFromDishes({ ...from, customName: undefined, locked: rest.length > 0 }, rest);
+  const base: MealEntry = to ?? {
+    id: toId,
+    date: from.date,
+    mealType: toMealType,
+    kind: "home",
+    scale: 1,
+    locked: false,
+    eaten: false,
+    items: [],
+    dishes: [],
+    updatedAt: now,
+  };
+  const moved = { ...dish, id: `${toId}_${generateId()}` };
+  const nextTo = syncMealFromDishes(
+    { ...base, kind: "home", customName: undefined, locked: true, eatOutLevel: undefined, eatOutKcal: undefined },
+    [...toDishes, moved],
+  );
+  return upsertIn(d, "mealEntries", [nextFrom, nextTo], now);
+}
+
+export async function moveDish(from: MealEntry, dishId: string, toMealType: MealType) {
+  await store().update((d, now) => moveDishIn(d, now, from.id, dishId, toMealType));
+}
+
 /** 改变餐的类型（在家/外出/跳过）后，重排当天其余未锁定的餐以平衡热量。 */
 export async function setMealKind(entry: MealEntry, kind: MealEntry["kind"], eatOut?: { level: EatOutLevel; kcal?: number }) {
   await store().update((d, now) => {
@@ -569,7 +639,7 @@ export async function saveProduct(product: Omit<Product, "updatedAt">) {
 }
 
 /** 把一件完整商品写进清单。同名会沿用已有档案。没有打开的采购日时会自动建一份。 */
-export async function addProductToList(product: Omit<Product, "updatedAt">, targetTripId?: string) {
+export async function addProductToList(product: Omit<Product, "updatedAt">, targetTripId?: string, qty = 1) {
   await store().update((d, now) => {
     const saved = reuseProduct(d.products, product);
     let data = upsertIn(d, "products", [{ ...saved, updatedAt: now } as Product], now);
@@ -580,8 +650,54 @@ export async function addProductToList(product: Omit<Product, "updatedAt">, targ
     if (!open || open.status === "done") return data;
     data = ensured.data;
     const trip = data.shoppingTrips.find((t) => t.id === open.id) ?? open;
-    if (trip.items.some((i) => i.productId === saved.id)) return data;
-    return upsertIn(data, "shoppingTrips", [{ ...trip, items: [...trip.items, productLine(saved)] }], now);
+    const existing = trip.items.find((i) => i.productId === saved.id);
+    if (existing) {
+      const buyQty = existing.buyQty + Math.max(1, Math.round(qty));
+      const ing = saved.ingredientId ? data.ingredients.find((x) => x.id === saved.ingredientId) : undefined;
+      const packG = existing.packG ?? saved.packG;
+      const buyG = buyGForQty(saved as Product, buyQty, ing);
+      const items = trip.items.map((i) =>
+        i.productId === saved.id
+          ? { ...i, buyQty, packG, buyG, qtyLocked: true, estPrice: saved.price !== undefined ? buyQty * saved.price : undefined }
+          : i,
+      );
+      return upsertIn(data, "shoppingTrips", [{ ...trip, items }], now);
+    }
+    return upsertIn(data, "shoppingTrips", [{ ...trip, items: [...trip.items, productLine(saved, qty)] }], now);
+  });
+}
+
+/** 把散装食材写进清单（不建商品档案）。同一食材已在清单上时累加数量。 */
+export async function addLooseToList(ingredientId: string, grams: number, targetTripId?: string) {
+  await store().update((d, now) => {
+    const ingredient = d.ingredients.find((i) => i.id === ingredientId);
+    if (!ingredient) return d;
+    const ensured = targetTripId
+      ? { data: d, trip: d.shoppingTrips.find((t) => t.id === targetTripId) }
+      : ensureOpenTripIn(d, now);
+    const open = ensured.trip;
+    if (!open || open.status === "done") return d;
+    const data = ensured.data;
+    const trip = data.shoppingTrips.find((t) => t.id === open.id) ?? open;
+    const addQty = buyQtyForLooseGrams(ingredient, grams);
+    const existing = trip.items.find((i) => i.ingredientId === ingredientId && !i.productId);
+    if (existing) {
+      const buyQty = existing.buyQty + addQty;
+      const buyG = buyGForLooseQty(ingredient, buyQty);
+      const items = trip.items.map((i) =>
+        i === existing ? { ...i, buyQty, buyG, buyUnit: ingredient.purchaseUnit, qtyLocked: true, manual: true } : i,
+      );
+      return upsertIn(data, "shoppingTrips", [{ ...trip, items }], now);
+    }
+    const line = lineFromIngredient(ingredient, {
+      needG: grams,
+      buyQty: addQty,
+      checked: false,
+      freeze: false,
+      manual: true,
+      qtyLocked: true,
+    });
+    return upsertIn(data, "shoppingTrips", [{ ...trip, items: [...trip.items, line] }], now);
   });
 }
 
@@ -620,11 +736,29 @@ export async function setPackCount(tripId: string, key: string, packs: number) {
     const items = trip.items.map((i) => {
       if (itemKey(i) !== key) return i;
       const product = i.productId ? d.products.find((p) => p.id === i.productId) : undefined;
-      const ing = product?.ingredientId ? d.ingredients.find((x) => x.id === product.ingredientId) : undefined;
+      const ingredient = i.ingredientId
+        ? d.ingredients.find((x) => x.id === i.ingredientId)
+        : product?.ingredientId
+          ? d.ingredients.find((x) => x.id === product.ingredientId)
+          : undefined;
       const packG = i.packG ?? product?.packG;
       const price = product?.price;
-      const buyG = product ? buyGForQty(product, buyQty, ing) : packG ? buyQty * packG : 0;
-      return { ...i, buyQty, packG, buyG, qtyLocked: true, estPrice: price !== undefined ? buyQty * price : undefined };
+      const buyG = product
+        ? buyGForQty(product, buyQty, ingredient)
+        : ingredient
+          ? buyGForLooseQty(ingredient, buyQty)
+          : packG
+            ? buyQty * packG
+            : buyQty;
+      return {
+        ...i,
+        buyQty,
+        packG,
+        buyG,
+        buyUnit: product ? i.buyUnit : (ingredient?.purchaseUnit ?? i.buyUnit),
+        qtyLocked: true,
+        estPrice: price !== undefined ? buyQty * price : i.estPrice,
+      };
     });
     return upsertIn(d, "shoppingTrips", [{ ...trip, items }], now);
   });

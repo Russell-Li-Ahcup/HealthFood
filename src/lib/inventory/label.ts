@@ -1,6 +1,6 @@
 import { serveStyle } from "@/lib/food/serve";
 import { productBuysByCount, productPieceWeightG } from "@/lib/product-count";
-import { formatPackSize, packPurchaseLabel } from "@/lib/product-pack";
+import { packGrams, stockUnitLabel } from "@/lib/inventory/stock-amount";
 import type { Ingredient, InventoryItem, Product } from "@/lib/schema/data";
 
 export function inventoryIngredientId(item: InventoryItem, products: Map<string, Product>): string | undefined {
@@ -16,7 +16,6 @@ export function stockQtyText(quantityG: number, product?: Product, ingredient?: 
   const fmt = (v: number, d = 0) => v.toLocaleString("zh-CN", { maximumFractionDigits: d });
   const grams = n >= 1000 ? `${fmt(n / 1000, 2)} kg` : `${fmt(n)} g`;
   const style = serveStyle(product, ingredient);
-  if (style.unit === "ml") return `${fmt(n)} ml`;
   if (style.unit === "piece") return `${fmt(style.fromGrams(n), 1)} ${style.unitLabel}`;
   if (product?.countUnit) {
     const pieceG = productPieceWeightG(product, ingredient);
@@ -25,14 +24,15 @@ export function stockQtyText(quantityG: number, product?: Product, ingredient?: 
       if (pieces >= 0.35) return `${fmt(pieces, 1)} ${product.countUnit} · ${grams}`;
     }
   }
-  const packG = product?.packG;
-  if (packG && packG > 0 && !productBuysByCount(product)) {
+  const packG = packGrams(product, ingredient);
+  if (packG && packG > 0 && !(product && productBuysByCount(product))) {
     const packs = n / packG;
     if (packs >= 0.15) {
-      const label = packPurchaseLabel(product);
-      if (product?.packUnit === "ml") return `${fmt(packs, 1)} ${label} · ${fmt(n)} ml`;
+      const label = stockUnitLabel("pack", product, ingredient);
+      if (style.unit === "ml") return `${fmt(packs, 1)} ${label} · ${fmt(n)} ml`;
       return `${fmt(packs, 1)} ${label} · ${grams}`;
     }
   }
+  if (style.unit === "ml") return `${fmt(n)} ml`;
   return grams;
 }

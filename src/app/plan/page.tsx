@@ -214,21 +214,44 @@ export default function PlanPage() {
               )}
             </div>
             <div className="space-y-2">
-              {day.entries.map((e) => (
-                <MealCell key={e.id} entry={e} tripDates={viewTrips} planMode />
+              {day.entries.map((e, i) => (
+                <MealCell
+                  key={e.id}
+                  entry={e}
+                  tripDates={viewTrips}
+                  planMode
+                  prev={day.entries[i - 1]}
+                  next={day.entries[i + 1]}
+                  dayTargetKcal={day.targetKcal}
+                />
               ))}
             </div>
             <div className="mt-4 space-y-1 border-t border-gray-100 pt-3">
               <div className="flex justify-between text-xs text-gray-500">
-                <span>{fmt(day.total.kcal)} 千卡</span>
+                <span className="font-medium text-gray-700">全天合计 {fmt(day.total.kcal)} 千卡</span>
                 <span>目标 {fmt(day.targetKcal)}</span>
               </div>
               <Progress value={day.total.kcal} max={day.targetKcal} />
-              <div className="flex justify-between text-[11px] text-gray-400">
-                <span>蛋白 {fmt(day.total.proteinG)}g</span>
-                <span>脂肪 {fmt(day.total.fatG)}g</span>
-                <span>碳水 {fmt(day.total.carbG)}g</span>
-              </div>
+              {targets && (
+                <div className="grid grid-cols-4 gap-2 pt-1 text-[11px] tabular-nums text-gray-500">
+                  {(
+                    [
+                      ["蛋白", day.total.proteinG, targets.proteinG],
+                      ["脂肪", day.total.fatG, targets.fatG],
+                      ["碳水", day.total.carbG, targets.carbG],
+                      ["纤维", day.total.fiberG, targets.fiberG],
+                    ] as const
+                  ).map(([label, value, goal]) => (
+                    <div key={label}>
+                      <div>{label}</div>
+                      <div>
+                        <b className="text-gray-700">{fmt(value)}</b>
+                        <span className="text-gray-400"> / {fmt(goal)}g</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
               {day.budget.notes.map((n) => (
                 <p key={n} className="text-[11px] leading-snug text-sky-600">
                   {n}

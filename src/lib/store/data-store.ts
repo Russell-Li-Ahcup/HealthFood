@@ -86,8 +86,9 @@ export const useDataStore = create<DataState>((set, get) => ({
       try {
         let data = await timeout(loadData(), 12_000, "本地数据读取超时");
         let seeded = false;
-        if (data.ingredients.length === 0 && data.recipes.length === 0) {
-          data = touchData(seedPresets(data, EPOCH));
+        const topped = seedPresets(data, EPOCH);
+        if (topped.ingredients.length !== data.ingredients.length || topped.recipes.length !== data.recipes.length) {
+          data = touchData(topped);
           seeded = true;
         }
         if (needsDemoUser(data)) {

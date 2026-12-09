@@ -56,6 +56,11 @@ const INGREDIENTS: Row[] = [
   ["edamame", "毛豆仁", "bean", 131, 13.1, 5, 10.5, 4, 1, "袋", 400, 0, 8, "fridge", 3, 90],
   ["mixed_nuts", "混合坚果", "nut", 607, 20, 52, 20, 8, 1, "袋", 500, 0, 40, "room", 120],
   ["peanut_butter", "花生酱", "nut", 600, 25, 50, 20, 6, 1, "瓶", 340, 0, 18, "room", 180],
+  ["snickers", "士力架", "snack", 489, 8.6, 23.4, 61.5, 2, 1, "根", 51, 0, 3.5, "room", 270],
+  ["protein_bar", "蛋白棒", "snack", 380, 30, 12, 40, 8, 1, "根", 60, 0, 8, "room", 180],
+  ["soda_cracker", "苏打饼干", "snack", 408, 8.4, 7.7, 76.2, 1, 1, "袋", 400, 0, 10, "room", 180],
+  ["dark_chocolate", "黑巧克力", "snack", 560, 7.8, 40, 40, 11, 1, "盒", 100, 0, 15, "room", 365],
+  ["seaweed_snack", "海苔", "snack", 450, 30, 25, 30, 25, 1, "袋", 30, 0, 8, "room", 180],
   ["oil", "食用油", "oil", 899, 0, 99.9, 0, 0, 1, "瓶", 1800, 0, 60, "room", 365],
   ["cola", "可乐", "condiment", 43, 0, 0, 10.6, 0, 1, "瓶", 330, 0, 3, "room", 365],
 ];
@@ -126,6 +131,11 @@ const RECIPES: RecipeRow[] = [
   ["snack_blueberry_yogurt", "蓝莓酸奶", S, ["清淡"], 0, [["yogurt", 200], ["blueberry", 80]]],
   ["snack_pb_toast", "花生酱吐司", S, ["增重友好"], 3, [["wholewheat_bread", 60], ["peanut_butter", 25]]],
   ["snack_cheese", "奶酪片", S, [], 0, [["cheese", 20]]],
+  ["snack_snickers", "士力架一条", S, ["增重友好"], 0, [["snickers", 51]]],
+  ["snack_protein_bar", "蛋白棒一根", S, ["增重友好"], 0, [["protein_bar", 60]]],
+  ["snack_soda_cracker", "苏打饼干几片", S, ["清淡"], 0, [["soda_cracker", 40]]],
+  ["snack_dark_chocolate", "黑巧克力两小块", S, [], 0, [["dark_chocolate", 20]]],
+  ["snack_seaweed", "海苔一小包", S, ["清淡"], 0, [["seaweed_snack", 10]]],
 ];
 
 export const presetIngredientId = (key: string) => `p-${key}`;

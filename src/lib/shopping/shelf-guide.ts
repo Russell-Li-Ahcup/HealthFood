@@ -21,6 +21,7 @@ const RETAIL_BY_CATEGORY: Record<Category, RetailShelfHint> = {
   grain: { min: 90, max: 365, blurb: "米面杂粮日期较宽松" },
   bean: { min: 3, max: 5, blurb: "豆腐等豆制品常见 3–5 天" },
   nut: { min: 60, max: 180, blurb: "坚果日期较宽松" },
+  snack: { min: 90, max: 365, blurb: "包装零食日期较宽松" },
   oil: { min: 180, max: 365, blurb: "油脂日期较宽松" },
   condiment: { min: 30, max: 180, blurb: "调味酱日期视种类而定" },
   other: { min: 3, max: 7, blurb: "冷藏食品建议看包装日期" },

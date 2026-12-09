@@ -78,6 +78,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </Link>
           ))}
         </nav>
+        <p className="mt-auto px-3 pt-4 text-[10px] text-gray-300 select-none" aria-hidden>
+          sync · 2026-11-23
+        </p>
       </aside>
 
       <div className="min-w-0 flex-1">

@@ -1,4 +1,4 @@
-import type { Category, Ingredient, Product, PurchaseUnit } from "@/lib/schema/data";
+import type { Category, Ingredient, Product, ProductLike, PurchaseUnit } from "@/lib/schema/data";
 import { packPurchaseLabel } from "@/lib/product-pack";
 import { productBuysByCount, productPieceWeightG, productWholePackOnly } from "@/lib/product-count";
 import { formatPackSize } from "@/lib/product-pack";
@@ -28,7 +28,7 @@ function isPourDrink(name: string, cat?: Category, unit?: string) {
   return false;
 }
 
-export function serveStyle(product?: Product, ingredient?: Ingredient): ServeStyle {
+export function serveStyle(product?: ProductLike, ingredient?: Ingredient): ServeStyle {
   const name = `${product?.name ?? ""} ${ingredient?.name ?? ""}`;
   const cat = ingredient?.category;
   const purchaseUnit = ingredient?.purchaseUnit;
@@ -109,7 +109,7 @@ export function serveStyle(product?: Product, ingredient?: Ingredient): ServeSty
         ? "veg"
         : cat === "grain"
           ? "staple"
-          : cat === "nut" || cat === "fruit"
+          : cat === "nut" || cat === "fruit" || cat === "snack"
             ? "snack"
             : cat === "dairy"
               ? "drink"

@@ -11,7 +11,7 @@ import {
   type Profile,
   type ShoppingTrip,
 } from "@/lib/schema/data";
-import { effectiveTripDates, laterShortageMealIds, planWeekIn, setSingleIngredientMealIn } from "./actions";
+import { effectiveTripDates, laterShortageMealIds, moveDishIn, planWeekIn, setSingleIngredientMealIn, swapMealsIn } from "./actions";
 
 const settings = defaultSettings(EPOCH); // 每周六采购
 const doneTrip = (date: string) => ({ id: `trip_${date}`, date, status: "done", items: [] }) as unknown as ShoppingTrip;
@@ -76,6 +76,68 @@ describe("setSingleIngredientMealIn", () => {
     expect(locked.items).toHaveLength(1);
     expect(locked.items[0].ingredientId).toBe("p-egg");
     expect(JSON.stringify(lunchAfter.items)).not.toEqual(JSON.stringify(lunchBefore.items));
+  });
+});
+
+describe("swapMealsIn", () => {
+  it("swaps lunch and dinner contents, keeps slots and locks both", () => {
+    const before = plannedDay();
+    const lunch = before.mealEntries.find((e) => e.id === mealEntryId("2026-11-10", "lunch"))!;
+    const dinner = before.mealEntries.find((e) => e.id === mealEntryId("2026-11-10", "dinner"))!;
+    const after = swapMealsIn(before, now, lunch.id, dinner.id);
+    const lunchAfter = after.mealEntries.find((e) => e.id === lunch.id)!;
+    const dinnerAfter = after.mealEntries.find((e) => e.id === dinner.id)!;
+    expect(lunchAfter.mealType).toBe("lunch");
+    expect(lunchAfter.items).toEqual(dinner.items);
+    expect(dinnerAfter.items).toEqual(lunch.items);
+    expect(lunchAfter.locked && dinnerAfter.locked).toBe(true);
+  });
+
+  it("does not touch eaten meals", () => {
+    const base = plannedDay();
+    const lunchId = mealEntryId("2026-11-10", "lunch");
+    const before = { ...base, mealEntries: base.mealEntries.map((e) => (e.id === lunchId ? { ...e, eaten: true } : e)) };
+    expect(swapMealsIn(before, now, lunchId, mealEntryId("2026-11-10", "dinner"))).toBe(before);
+  });
+});
+
+describe("moveDishIn", () => {
+  const meal = (mealType: MealEntry["mealType"], dishes: MealEntry["dishes"]): MealEntry => ({
+    id: mealEntryId("2026-11-10", mealType),
+    date: "2026-11-10",
+    mealType,
+    kind: "home",
+    locked: false,
+    eaten: false,
+    scale: 1,
+    items: dishes.flatMap((d) => d.items),
+    dishes,
+    updatedAt: now,
+  });
+  const chicken = { id: "d-chicken", name: "西兰花炒鸡胸", items: [{ ingredientId: "p-chicken_breast", grams: 150 }], scale: 1 };
+  const egg = { id: "d-egg", name: "煮鸡蛋", items: [{ ingredientId: "p-egg", grams: 100 }], scale: 1 };
+  const data = (): HealthData => ({
+    ...createEmptyData(),
+    profile,
+    ingredients: presetIngredients(now),
+    mealEntries: [meal("lunch", [chicken, egg]), meal("dinner", [])],
+  });
+
+  it("moves one dish to another meal of the same day", () => {
+    const after = moveDishIn(data(), now, mealEntryId("2026-11-10", "lunch"), "d-egg", "dinner");
+    const lunch = after.mealEntries.find((e) => e.mealType === "lunch")!;
+    const dinner = after.mealEntries.find((e) => e.mealType === "dinner")!;
+    expect(lunch.dishes.map((d) => d.name)).toEqual(["西兰花炒鸡胸"]);
+    expect(dinner.dishes.map((d) => d.name)).toEqual(["煮鸡蛋"]);
+    expect(dinner.items).toEqual(egg.items);
+    expect(lunch.locked && dinner.locked).toBe(true);
+  });
+
+  it("refuses to move meat into a snack slot but allows eggs", () => {
+    const before = data();
+    expect(moveDishIn(before, now, mealEntryId("2026-11-10", "lunch"), "d-chicken", "snack")).toBe(before);
+    const after = moveDishIn(before, now, mealEntryId("2026-11-10", "lunch"), "d-egg", "snack");
+    expect(after.mealEntries.find((e) => e.mealType === "snack")?.dishes.map((d) => d.name)).toEqual(["煮鸡蛋"]);
   });
 });
 

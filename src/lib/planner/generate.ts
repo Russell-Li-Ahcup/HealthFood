@@ -2,6 +2,7 @@ import { addDaysKey, diffDays, enumerateDays } from "@/lib/dates";
 import { dayGroupScore, groupGrams } from "@/lib/nutrition/foodGroups";
 import { minimalVegetables, type FiberStyle } from "@/lib/nutrition/fiber";
 import { MEALS_FOR_COUNT, MODE_CONFIG } from "@/lib/nutrition/modes";
+import { isSnackFriendly, isSnackMeal } from "@/lib/nutrition/snack";
 import { itemsGrams, itemsNutrients, scaleItems } from "@/lib/nutrition/recipe";
 import { scaleNutrients } from "@/lib/nutrition/targets";
 import {
@@ -99,6 +100,7 @@ function pickDishesForSlot(
   stock: Map<string, number>,
   ctx: Ctx,
   blocked: Set<string>,
+  dishCap: number,
 ): MealDish[] {
   const dishes: MealDish[] = [];
   let remainingKcal = target.kcal;
@@ -106,7 +108,7 @@ function pickDishesForSlot(
   const localProteins = new Set(dayProteins);
   const picked = new Set<string>();
   const slotStock = new Map(stock);
-  const maxDishes = target.kcal >= 500 ? 3 : target.kcal >= 250 ? 2 : 1;
+  const maxDishes = Math.min(dishCap, target.kcal >= 500 ? 3 : target.kcal >= 250 ? 2 : 1);
 
   for (let n = 0; n < maxDishes; n++) {
     if (remainingKcal < 80 && dishes.length > 0) break;
@@ -383,10 +385,10 @@ export function generateWeek(input: PlanInput): MealEntry[] {
       const target = scaleNutrients(input.daily, dayRatio * share);
       const type = recipeMealType(s.meal);
       const blocked = avoidSet(input.avoid, s.id);
-      let pool = recipes.filter((r) => r.mealTypes.includes(type));
+      let pool = recipes.filter((r) => r.mealTypes.includes(type) && (!isSnackMeal(s.meal) || isSnackFriendly(r.items, ing)));
       const feasible = pool.filter((r) => isFeasible(r, date, ctx));
       if (feasible.length > 0) pool = feasible;
-      const dishes = pickDishesForSlot(pool, target, date, dayItems, dayProteins, used, stock, ctx, blocked);
+      const dishes = pickDishesForSlot(pool, target, date, dayItems, dayProteins, used, stock, ctx, blocked, isSnackMeal(s.meal) ? 2 : 3);
       if (dishes.length === 0) {
         dayEntries.push({
           id: s.id,

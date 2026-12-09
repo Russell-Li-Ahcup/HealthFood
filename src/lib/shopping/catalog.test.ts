@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EPOCH, type Product } from "@/lib/schema/data";
-import { findProductByName, reuseProduct, searchProducts } from "./catalog";
+import { draftProductFromName, findProductByName, reuseProduct, searchProducts } from "./catalog";
 
 const item = (patch: Partial<Product> & Pick<Product, "id" | "name">): Product => ({
   updatedAt: EPOCH,
@@ -28,5 +28,12 @@ describe("product catalog", () => {
 
   it("searches by store or name", () => {
     expect(searchProducts(catalog, "aldi").map((p) => p.id)).toEqual(["b"]);
+  });
+
+  it("drafts a brief product from a new name", () => {
+    const draft = draftProductFromName("全脂牛奶 1L");
+    expect(draft.name).toBe("全脂牛奶 1L");
+    expect(draft.packUnit).toBe("ml");
+    expect(draft.repeat).toBe(true);
   });
 });

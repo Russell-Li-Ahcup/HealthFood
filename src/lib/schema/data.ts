@@ -11,12 +11,12 @@ export const MEAL_LABEL: Record<MealType, string> = {
 };
 
 export const CATEGORIES = [
-  "meat", "seafood", "egg", "dairy", "vegetable", "leafy", "fruit", "grain", "bean", "nut", "oil", "condiment", "other",
+  "meat", "seafood", "egg", "dairy", "vegetable", "leafy", "fruit", "grain", "bean", "nut", "snack", "oil", "condiment", "other",
 ] as const;
 export type Category = (typeof CATEGORIES)[number];
 export const CATEGORY_LABEL: Record<Category, string> = {
   meat: "肉禽", seafood: "水产", egg: "蛋类", dairy: "奶类", vegetable: "蔬菜", leafy: "叶菜",
-  fruit: "水果", grain: "主食谷薯", bean: "大豆制品", nut: "坚果", oil: "油脂", condiment: "调味", other: "其他",
+  fruit: "水果", grain: "主食谷薯", bean: "大豆制品", nut: "坚果", snack: "零食", oil: "油脂", condiment: "调味", other: "其他",
 };
 
 export const PURCHASE_UNITS = ["g", "个", "盒", "把", "袋", "瓶", "根", "包", "片"] as const;
@@ -173,6 +173,13 @@ export function syncMealFromDishes(
   };
 }
 
+/** 把一餐统一成菜品列表；旧数据没有 dishes 时按整餐算一道。 */
+export function mealDishList(entry: MealEntry, fallbackName?: string): MealDish[] {
+  if (entry.dishes?.length) return entry.dishes.filter((d) => d.items.length > 0);
+  if (entry.items.length === 0) return [];
+  return [{ id: `${entry.id}_legacy`, recipeId: entry.recipeId, name: fallbackName || entry.customName || "菜品", items: entry.items, scale: entry.scale }];
+}
+
 export function mealDishTitle(entry: MealEntry): string {
   if (entry.dishes.length > 0) return entry.dishes.map((d) => d.name).join("、");
   return entry.customName ?? "";
@@ -249,6 +256,8 @@ export const ProductSchema = z.object({
   per100g: NutrientsSchema.optional(),
 });
 export type Product = z.infer<typeof ProductSchema>;
+/** 新建商品草稿（保存前无 updatedAt） */
+export type ProductLike = Product | Omit<Product, "updatedAt">;
 
 export const ShoppingItemSchema = z.object({
   ingredientId: z.string().optional(),

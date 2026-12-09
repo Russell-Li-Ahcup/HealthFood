@@ -97,7 +97,20 @@ export function pickProductForIngredient(ingredientId: string, products: Product
   return [...pool].sort((a, b) => score(b).localeCompare(score(a)))[0];
 }
 
-function lineFromIngredient(
+export function buyGForLooseQty(ingredient: Ingredient, buyQty: number): number {
+  const qty = Math.max(0, buyQty);
+  if (ingredient.purchaseUnit === "g") return Math.round(qty);
+  return Math.round(qty * (ingredient.unitWeightG || 1));
+}
+
+export function buyQtyForLooseGrams(ingredient: Ingredient, grams: number): number {
+  const g = Math.max(1, Math.round(grams));
+  if (ingredient.purchaseUnit === "g") return g;
+  const per = ingredient.unitWeightG || 1;
+  return Math.max(1, Math.round(g / per));
+}
+
+export function lineFromIngredient(
   ingredient: Ingredient,
   opts: {
     needG: number;
@@ -106,16 +119,26 @@ function lineFromIngredient(
     warning?: string;
     manual?: boolean;
     qtyLocked?: boolean;
+    buyQty?: number;
   },
 ): ShoppingItem {
   const purchase = roundPurchase(Math.max(opts.needG, ingredient.minPurchaseG), ingredient);
+  const buyQty = opts.buyQty !== undefined ? Math.max(1, Math.round(opts.buyQty)) : purchase.buyQty;
+  const buyG = opts.buyQty !== undefined ? buyGForLooseQty(ingredient, buyQty) : purchase.buyG;
+  const buyUnit = purchase.buyUnit;
+  const estPrice =
+    ingredient.pricePerUnit === undefined
+      ? undefined
+      : ingredient.purchaseUnit === "g"
+        ? (buyG / 500) * ingredient.pricePerUnit
+        : buyQty * ingredient.pricePerUnit;
   return {
     ingredientId: ingredient.id,
     needG: Math.round(opts.needG),
-    buyQty: purchase.buyQty,
-    buyUnit: purchase.buyUnit,
-    buyG: purchase.buyG,
-    estPrice: purchase.estPrice,
+    buyQty,
+    buyUnit,
+    buyG,
+    estPrice,
     manual: opts.manual,
     qtyLocked: opts.qtyLocked,
     checked: opts.checked,
@@ -187,7 +210,22 @@ export function buildTrips(input: TripInput): ShoppingTrip[] {
 
     for (const earlier of prev?.items ?? []) {
       const product = earlier.productId ? input.products.find((p) => p.id === earlier.productId) : undefined;
-      if (!product) continue;
+      if (!product) {
+        if (earlier.manual && earlier.ingredientId && !earlier.productId) {
+          const ingredient = ing.get(earlier.ingredientId);
+          if (!ingredient) continue;
+          const lastUse = need.get(earlier.ingredientId)?.lastUse ?? date;
+          const shelf = shelfWarning(ingredient, date, lastUse);
+          const freeze = Boolean(earlier.freeze || shelf.freeze);
+          items.push({
+            ...earlier,
+            checked: checked.has(earlier.ingredientId),
+            freeze,
+            warning: shelf.warning ?? (earlier.freeze && !shelf.freeze ? "冰箱较满，买回后请分装冷冻" : earlier.warning),
+          });
+        }
+        continue;
+      }
       const ingredientId = product.ingredientId;
       const gross = ingredientId ? (need.get(ingredientId)?.needG ?? 0) : 0;
       const net = gross - Math.max(0, ingredientId ? (available.get(ingredientId) ?? 0) : 0);

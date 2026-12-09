@@ -1,10 +1,9 @@
 "use client";
 
-/* eslint-disable @next/next/no-img-element -- 商品照片是本地压缩后的 data URL */
-
 import {
   CalendarClock,
   Check,
+  ChevronDown,
   ClipboardCopy,
   Heart,
   Library,
@@ -21,10 +20,10 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import { AddItemPanel } from "@/components/add-item-panel";
 import { NutritionBasis, PackageNutritionEditor, packageNutritionToSave } from "@/components/package-nutrition-editor";
 import { ProductPhotoPreview } from "@/components/product-photo-preview";
 import { ProductPhotosEditor } from "@/components/product-photos-editor";
-import { ProductPhotoInput } from "@/components/product-photo-input";
 import {
   buyGForQty,
   buyQtyUnitLabel,
@@ -81,7 +80,8 @@ import {
   type MealEntry,
   type ShoppingTrip,
 } from "@/lib/schema/data";
-import { findProductByName, searchProducts } from "@/lib/shopping/catalog";
+import { searchProducts } from "@/lib/shopping/catalog";
+import { buyGForLooseQty } from "@/lib/shopping/demand";
 import { tripTotal, uncoveredNeeds } from "@/lib/shopping/demand";
 import { evaluateTripStorage, overflowHint, slotFor, storageSpaceOf } from "@/lib/shopping/storage";
 import { ingredientLastUseDate, purchaseShelfGuide, purchaseShelfGuideForManual, retailShelfHint } from "@/lib/shopping/shelf-guide";
@@ -119,7 +119,7 @@ function tripText(trip: ShoppingTrip, ing: Map<string, Ingredient>, products: Ma
   const lines = [`【采购清单】${formatDayWeek(trip.date)}`, "（买时对照包装上的到期/最佳食用日期）", ""];
   for (const i of trip.items) {
     const product = i.productId ? products.get(i.productId) : undefined;
-    const name = product?.name ?? ing.get(i.ingredientId ?? "")?.name ?? "商品";
+    const name = product?.name ?? ing.get(i.ingredientId ?? "")?.name ?? "未命名";
     const slot = slotFor(i.ingredientId ? ing.get(i.ingredientId) : undefined, i.freeze);
     const guide = shelfGuideForItem(i, trip, product, ing, entries);
     lines.push(`□ ${name} ${qtyText(i, product, ing)}（${FRIDGE_SLOT_LABEL[slot]}）`);
@@ -217,7 +217,6 @@ export default function ShoppingPage() {
           onList={onList}
           onNeed={(ingredientId) => current && setForNeed({ tripId: current.id, ingredientId })}
           onClose={() => setRestockOpen(false)}
-          pasteActive={!editing && !forNeed}
         />
       )}
 
@@ -285,7 +284,7 @@ export default function ShoppingPage() {
             </p>
             {trip.items.length === 0 ? (
               <p className="text-sm text-gray-400">
-                这周到下次采购前，计划与库存暂时不需要买生鲜。可点「更新采购建议」重算，或用下方「手动加一件」。
+                这周到下次采购前，计划与库存暂时不需要买生鲜。可点「更新采购建议」重算，或用下方「加到采购清单」。
               </p>
             ) : (
               <TripItems
@@ -299,7 +298,7 @@ export default function ShoppingPage() {
             )}
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <button type="button" className="text-xs text-brand-600 hover:underline" onClick={() => setRestockOpen(true)}>
-                手动加一件（可选）
+                加到采购清单
               </button>
               <Link href="/plan" className="text-xs text-gray-500 hover:text-brand-600">
                 去改饮食计划 →
@@ -403,29 +402,44 @@ function FridgeSpaceCard({
 }) {
   const settings = useDataStore((s) => s.data.settings);
   const space = storageSpaceOf(settings);
+  const [open, setOpen] = useState(false);
   const fit = current ? evaluateTripStorage(current, ingredients, products, space) : undefined;
   const occupancy = fit ? Object.fromEntries(fit.bySlot.map((s) => [s.slot, s.need] as const)) : undefined;
   const hint = fit ? overflowHint(fit) : undefined;
+  const summary =
+    fit?.bySlot
+      .filter((s) => s.need > 0 || s.overflow > 0)
+      .map((s) => `${FRIDGE_SLOT_LABEL[s.slot]} ${s.need}/${s.room}`)
+      .join(" · ") || "本趟还没有占用估算";
   return (
     <Card
       title={
-        <span className="flex items-center gap-2">
+        <button type="button" className="flex w-full items-center gap-2 text-left" onClick={() => setOpen((v) => !v)}>
           <Refrigerator size={16} className="text-brand-600" />
-          冰箱大概还能放多少
-        </span>
+          <span className="flex-1">冰箱大概还能放多少</span>
+          <ChevronDown size={16} className={cn("text-gray-400 transition", open && "rotate-180")} />
+        </button>
       }
     >
-      {hint && (
-        <p className="mb-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800">
-          <TriangleAlert size={12} className="mr-1 inline" />
-          {hint}
-        </p>
+      <p className={cn("text-xs", hint ? "rounded-xl bg-amber-50 px-3 py-2 text-amber-800" : "text-gray-500")}>
+        {hint ? (
+          <>
+            <TriangleAlert size={12} className="mr-1 inline" />
+            {hint}
+          </>
+        ) : (
+          summary
+        )}
+      </p>
+      {open && (
+        <div className="mt-3">
+          <StorageSpaceEditor
+            value={space}
+            occupancy={occupancy}
+            onChange={(storageSpace) => void useDataStore.getState().setSettings({ storageSpace })}
+          />
+        </div>
       )}
-      <StorageSpaceEditor
-        value={space}
-        occupancy={occupancy}
-        onChange={(storageSpace) => void useDataStore.getState().setSettings({ storageSpace })}
-      />
     </Card>
   );
 }
@@ -489,9 +503,9 @@ function TripItems({
                       </button>
                       <button className="min-w-0 text-left" onClick={() => product && onEditProduct(product)}>
                         <div className={cn("text-sm font-medium", i.checked && "line-through")}>
-                          {product?.name ?? ingredients.get(i.ingredientId ?? "")?.name ?? "商品"}
+                          {product?.name ?? ingredients.get(i.ingredientId ?? "")?.name ?? "未命名"}
                           {!product && i.ingredientId && (
-                            <span className="ml-1 rounded bg-sky-50 px-1 text-[10px] font-normal text-sky-700">系统按食材估算</span>
+                            <span className="ml-1 rounded bg-sky-50 px-1 text-[10px] font-normal text-sky-700">{i.manual ? "散装" : "按食材估算"}</span>
                           )}
                         </div>
                         <div className="text-xs text-gray-400">
@@ -510,13 +524,13 @@ function TripItems({
                       </button>
                     </div>
                     <div className="mt-2 flex flex-wrap items-center gap-1">
-                      <button className="rounded-md border border-gray-200 p-1" onClick={() => void setPackCount(trip.id, key, i.buyQty - 1)} disabled={i.buyQty <= 1}>
+                      <button className="rounded-md border border-gray-200 p-1" onClick={() => void setPackCount(trip.id, key, i.buyQty - (!product && i.buyUnit === "g" ? 50 : 1))} disabled={i.buyQty <= 1}>
                         <Minus size={12} />
                       </button>
                       <span className="text-center text-xs">
                         {i.buyQty} <span className="text-gray-400">{buyQtyUnitLabel(product)}</span>
                       </span>
-                      <button className="rounded-md border border-gray-200 p-1" onClick={() => void setPackCount(trip.id, key, i.buyQty + 1)}>
+                      <button className="rounded-md border border-gray-200 p-1" onClick={() => void setPackCount(trip.id, key, i.buyQty + (!product && i.buyUnit === "g" ? 50 : 1))}>
                         <Plus size={12} />
                       </button>
                       {product && (
@@ -528,18 +542,13 @@ function TripItems({
                         </button>
                       )}
                     </div>
-                    {shelf && (
-                      <div
-                        className={cn(
-                          "mt-1.5 rounded-lg px-2 py-1 text-[11px] leading-snug",
-                          shelf.tight ? "bg-amber-50 text-amber-900 ring-1 ring-amber-100" : "bg-emerald-50/80 text-emerald-900 ring-1 ring-emerald-100",
-                        )}
-                      >
+                    {shelf?.tight && (
+                      <div className="mt-1.5 rounded-lg bg-amber-50 px-2 py-1 text-[11px] leading-snug text-amber-900 ring-1 ring-amber-100">
                         <span className="flex items-start gap-1 font-medium">
                           <CalendarClock size={12} className="mt-0.5 shrink-0" />
                           {shelf.shopLine}
                         </span>
-                        <span className="mt-0.5 block pl-4 text-emerald-800/80">{shelf.detailLine}</span>
+                        <span className="mt-0.5 block pl-4 text-amber-800/80">{shelf.detailLine}</span>
                       </div>
                     )}
                     {i.warning && (
@@ -575,7 +584,6 @@ function RestockModal({
   onList,
   onNeed,
   onClose,
-  pasteActive,
 }: {
   tripId?: string;
   products: Product[];
@@ -584,7 +592,6 @@ function RestockModal({
   onList: Set<string | undefined>;
   onNeed: (ingredientId: string) => void;
   onClose: () => void;
-  pasteActive?: boolean;
 }) {
   const ing = useIngredientMap();
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -614,9 +621,9 @@ function RestockModal({
   };
 
   return (
-    <Modal open onClose={onClose} title="手动加一件" wide>
-      <p className="mb-4 text-sm text-gray-500">系统已按菜单推荐采购；这里只在你想额外多买时使用。</p>
-      <QuickAdd currentTripId={tripId} pasteActive={pasteActive} embedded />
+    <Modal open onClose={onClose} title="加到采购清单" wide>
+      <p className="mb-4 text-sm text-gray-500">搜已有商品、散装食材，或输入新名字。系统已按菜单推荐采购；这里只在你想额外多买时使用。</p>
+      <AddItemPanel mode="shopping" tripId={tripId} embedded />
       {missing.length > 0 && (
         <section className="mt-5">
           <h3 className="text-sm font-semibold text-gray-800">按计划还缺</h3>
@@ -667,106 +674,6 @@ function RestockModal({
   );
 }
 
-function QuickAdd({
-  currentTripId,
-  pasteActive = true,
-  embedded = false,
-}: {
-  currentTripId?: string;
-  pasteActive?: boolean;
-  embedded?: boolean;
-}) {
-  const catalog = useDataStore((s) => s.data.products);
-  const ing = useIngredientMap();
-  const [name, setName] = useState("");
-  const [image, setImage] = useState<string | undefined>();
-  const [busy, setBusy] = useState(false);
-  const hits = name.trim() ? searchProducts(catalog, name).slice(0, 6) : [];
-  const exact = findProductByName(catalog, name);
-  const add = async (product?: Product) => {
-    const chosen = product ?? exact;
-    const label = chosen?.name ?? name.trim();
-    if (!label) return;
-    setBusy(true);
-    try {
-      const packed = image ? packProductPhotos([{ role: "brand", dataUrl: image }]) : {};
-      const unit = inferPackUnit(label);
-      const buyMode = inferBuyMode(label);
-      const countUnit = inferCountUnit(label);
-      const countWeightG = countUnit ? defaultCountWeightG(countUnit) : undefined;
-      const piecesPerPack = buyMode === "pack" ? inferPiecesPerPack(label) : undefined;
-      const portionStyle = inferPortionStyle(label, { buyMode, piecesPerPack });
-      await addProductToList(
-        chosen ??
-          ({
-            id: generateId(),
-            name: label,
-            ...packed,
-            packUnit: buyMode === "count" ? "g" : unit,
-            packPurchaseUnit: unit === "ml" ? "瓶" : "包",
-            packG: buyMode === "count" ? countWeightG : defaultPackAmount(unit),
-            buyMode,
-            countUnit: countUnit ?? (piecesPerPack ? "片" : undefined),
-            countWeightG: buyMode === "count" ? countWeightG : undefined,
-            piecesPerPack,
-            portionStyle: piecesPerPack ? "portionable" : portionStyle,
-            repeat: true,
-            boughtCount: 0,
-            imageRev: 0,
-          } satisfies Omit<Product, "updatedAt">),
-        currentTripId,
-      );
-      setName("");
-      setImage(undefined);
-    } finally {
-      setBusy(false);
-    }
-  };
-  const body = (
-    <>
-      <div className="flex flex-wrap items-center gap-2">
-        <ProductPhotoInput image={image} onImageChange={setImage} pasteActive={pasteActive} compact />
-        <Input
-          value={name}
-          placeholder="搜已有商品，或输入新名字加入清单"
-          className="min-w-0 flex-1"
-          onChange={(e) => setName(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && void add()}
-        />
-        <Button disabled={busy || !name.trim()} onClick={() => void add()}>
-          <Plus size={16} /> {exact ? "用这件" : "加入清单"}
-        </Button>
-      </div>
-      {hits.length > 0 && (
-        <ul className="mt-2 divide-y divide-gray-50 rounded-xl ring-1 ring-gray-100">
-          {hits.map((p) => (
-            <li key={p.id}>
-              <button className="flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-gray-50" onClick={() => void add(p)}>
-                <ProductPhotoPreview product={p} name={p.name} size="md" />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium">{p.name}</span>
-                  <span className="text-xs text-gray-400">{productMeta(p, ing)}</span>
-                </span>
-                <span className="text-xs text-brand-600">加入清单</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      <p className="mt-2 text-xs text-gray-400">
-        搜到档案会直接加入清单；新名字会顺便建一条简略档案（细节可稍后点「录入商品」补全）。
-      </p>
-    </>
-  );
-
-  if (embedded) return body;
-  return (
-    <Card title="本趟要买什么" action={<span className="text-xs text-gray-400">写入当前采购清单</span>}>
-      {body}
-    </Card>
-  );
-}
-
 function productMeta(p: Product, ing?: Map<string, Ingredient>) {
   const unit = productPackUnit(p, p.ingredientId && ing ? ing.get(p.ingredientId) : undefined);
   const basis = unit === "ml" ? "100ml" : "100g";
@@ -802,30 +709,45 @@ function ProductArchive({
 }) {
   const ing = useIngredientMap();
   const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
   const list = searchProducts(products, query);
+  const showGrid = open || Boolean(query.trim());
   return (
-    <Card title="商品档案" action={<span className="text-xs text-gray-400">长期保存，下次直接翻出来用</span>}>
+    <Card
+      title={
+        <button type="button" className="flex w-full items-center gap-2 text-left" onClick={() => setOpen((v) => !v)}>
+          <span className="flex-1">商品档案（{products.length}）</span>
+          <ChevronDown size={16} className={cn("text-gray-400 transition", showGrid && "rotate-180")} />
+        </button>
+      }
+    >
       {products.length === 0 ? (
         <p className="text-sm text-gray-400">还没有商品档案。第一次买的时候加上名字和照片，以后都会留在这里。</p>
       ) : (
         <>
           <Input value={query} placeholder="按名称或商店搜索" className="mb-3" onChange={(e) => setQuery(e.target.value)} />
-          <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-            {list.map((p) => {
-              const already = onList.has(p.id);
-              return (
-                <li key={p.id} className="rounded-2xl ring-1 ring-gray-100">
-                  <button className="w-full p-2 text-left hover:bg-gray-50" onClick={() => (already ? onEdit(p) : onAdd(p))}>
-                    <ProductPhotoPreview product={p} name={p.name} size="lg" />
-                    <div className="mt-2 truncate text-sm font-medium">{p.name}</div>
-                    <div className="truncate text-xs text-gray-400">{productMeta(p, ing)}</div>
-                    <div className="mt-1 text-xs font-medium text-brand-600">{already ? "已在本次清单" : "加入本次清单"}</div>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-          {list.length === 0 && <p className="text-sm text-gray-400">档案里没有叫这个名字的商品。</p>}
+          {showGrid ? (
+            <>
+              <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+                {list.map((p) => {
+                  const already = onList.has(p.id);
+                  return (
+                    <li key={p.id} className="rounded-2xl ring-1 ring-gray-100">
+                      <button className="w-full p-2 text-left hover:bg-gray-50" onClick={() => (already ? onEdit(p) : onAdd(p))}>
+                        <ProductPhotoPreview product={p} name={p.name} size="lg" />
+                        <div className="mt-2 truncate text-sm font-medium">{p.name}</div>
+                        <div className="truncate text-xs text-gray-400">{productMeta(p, ing)}</div>
+                        <div className="mt-1 text-xs font-medium text-brand-600">{already ? "已在本次清单" : "加入本次清单"}</div>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+              {list.length === 0 && <p className="text-sm text-gray-400">档案里没有叫这个名字的商品。</p>}
+            </>
+          ) : (
+            <p className="text-xs text-gray-400">点开或搜索后显示网格。长期保存，下次直接翻出来用。</p>
+          )}
         </>
       )}
     </Card>
@@ -892,7 +814,11 @@ function ProductForm({
   const [servingNutrition, setServingNutrition] = useState<Nutrients>(emptyN());
   const [servingG, setServingG] = useState(100);
   const [busy, setBusy] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const linkedIngredient = ingId ? ingredients.find((i) => i.id === ingId) : undefined;
+  const moreSummary = [price !== undefined ? `¥${price}` : "", storeName.trim(), piecesPerPack ? `${piecesPerPack}${countUnit ?? "片"}/包` : ""]
+    .filter(Boolean)
+    .join(" · ");
   const tripShelf =
     linkedIngredient && tripContext && mealEntries
       ? purchaseShelfGuide({
@@ -912,7 +838,7 @@ function ProductForm({
         <p className="mb-3 text-sm text-gray-500">只保存名称、规格、照片和营养，不会加入本趟采购清单。要买时请在清单输入框或档案里点「加入本次清单」。</p>
       )}
       <p className="mb-3 rounded-xl bg-brand-50 px-3 py-2 text-xs text-brand-800">
-        商品是超市品牌货（如 Lidl 鸡翅），必须归到原料分类（鸡翅）。做「可乐鸡翅」时按原料算，Lidl / Sainsbury 的鸡翅都能用。
+        可选对应原料（如 Lidl 鸡翅 → 鸡翅），方便配餐和算缺口；不选也能采购、入库。
       </p>
       <ProductPhotosEditor photos={photos} onChange={setPhotos} pasteActive />
       <div className="grid grid-cols-2 gap-3">
@@ -1028,41 +954,9 @@ function ProductForm({
             <NumberInput value={packG} onChange={setPackG} />
           </Field>
         )}
-        {buyMode !== "count" && (
-          <Field label="一包里有几个小单位" hint="如 10 片黄油面包；配餐按片加减" className="col-span-2 sm:col-span-1">
-            <div className="flex items-center gap-2">
-              <NumberInput
-                value={piecesPerPack}
-                onChange={(v) => {
-                  setPiecesPerPack(v);
-                  if (v) setPortionStyle("portionable");
-                }}
-              />
-              <span className="text-sm text-gray-500">{countUnit ?? "片"}</span>
-            </div>
-          </Field>
-        )}
-        {buyMode !== "count" && !piecesPerPack && (
-          <Field label="怎么吃" hint="布丁、杯装酸奶等通常一顿吃完一整包；牛奶、大米可分几次用" className="col-span-2">
-            <Segmented
-              value={portionStyle ?? "portionable"}
-              onChange={setPortionStyle}
-              options={[
-                { value: "portionable", label: "可分量吃" },
-                { value: "whole_pack", label: "只能整包吃" },
-              ]}
-            />
-          </Field>
-        )}
-        <Field label={buyMode === "count" ? `一${countUnit ?? "个"}价格（元）` : `一${packPurchaseUnit ?? "包"}价格（元）`}>
-          <NumberInput value={price} onChange={setPrice} step="0.1" />
-        </Field>
-        <Field label="在哪买" className="col-span-2">
-          <Input value={storeName} placeholder="例如 Lidl" onChange={(e) => setStoreName(e.target.value)} />
-        </Field>
-        <Field label="归属原料（必选）" hint="例如 Lidl 鸡翅 → 鸡翅；决定菜品用料与入库归类" className="col-span-2">
+        <Field label="归属原料（可选）" hint="选了会参与菜单配餐和缺口计算；不选也能采购和入库" className="col-span-2">
           <Select value={ingId} onChange={(e) => setIngId(e.target.value)}>
-            <option value="">请选择原料分类…</option>
+            <option value="">先不对应</option>
             {ingredients.map((i) => (
               <option key={i.id} value={i.id}>
                 {CATEGORY_LABEL[i.category]} · {i.name}
@@ -1070,22 +964,65 @@ function ProductForm({
             ))}
           </Select>
         </Field>
-        {linkedIngredient && (
-          <div className="col-span-2 rounded-xl bg-emerald-50/60 px-3 py-2 text-xs text-emerald-900 ring-1 ring-emerald-100">
-            <p className="font-medium">保质期参考</p>
-            <p className="mt-1">{retailShelfHint(linkedIngredient).blurb}</p>
-            <p className="mt-1 text-emerald-800/90">
-              买回家后入库默认按 <b>{linkedIngredient.shelfLifeDays} 天</b> 记到期
-              {linkedIngredient.freezable ? `；冷冻约 ${linkedIngredient.frozenShelfLifeDays ?? 90} 天` : ""}（可在「食材库」调整）。
-            </p>
-            {tripShelf && (
-              <p className="mt-1.5 font-medium text-emerald-950">
-                <CalendarClock size={12} className="mr-1 inline" />
-                本趟采购：{tripShelf.shopLine}
-              </p>
-            )}
-          </div>
-        )}
+        <div className="col-span-2">
+          <button type="button" className="flex w-full items-center gap-2 text-left text-sm text-gray-600" onClick={() => setMoreOpen((v) => !v)}>
+            <ChevronDown size={16} className={cn("text-gray-400 transition", moreOpen && "rotate-180")} />
+            更多设置
+            {!moreOpen && moreSummary && <span className="ml-auto truncate text-xs text-gray-400">{moreSummary}</span>}
+          </button>
+          {moreOpen && (
+            <div className="mt-3 grid grid-cols-2 gap-3">
+              {buyMode !== "count" && (
+                <Field label="一包里有几个小单位" hint="如 10 片黄油面包；配餐按片加减" className="col-span-2 sm:col-span-1">
+                  <div className="flex items-center gap-2">
+                    <NumberInput
+                      value={piecesPerPack}
+                      onChange={(v) => {
+                        setPiecesPerPack(v);
+                        if (v) setPortionStyle("portionable");
+                      }}
+                    />
+                    <span className="text-sm text-gray-500">{countUnit ?? "片"}</span>
+                  </div>
+                </Field>
+              )}
+              {buyMode !== "count" && !piecesPerPack && (
+                <Field label="怎么吃" hint="布丁、杯装酸奶等通常一顿吃完一整包；牛奶、大米可分几次用" className="col-span-2">
+                  <Segmented
+                    value={portionStyle ?? "portionable"}
+                    onChange={setPortionStyle}
+                    options={[
+                      { value: "portionable", label: "可分量吃" },
+                      { value: "whole_pack", label: "只能整包吃" },
+                    ]}
+                  />
+                </Field>
+              )}
+              <Field label={buyMode === "count" ? `一${countUnit ?? "个"}价格（元）` : `一${packPurchaseUnit ?? "包"}价格（元）`}>
+                <NumberInput value={price} onChange={setPrice} step="0.1" />
+              </Field>
+              <Field label="在哪买" className="col-span-2">
+                <Input value={storeName} placeholder="例如 Lidl" onChange={(e) => setStoreName(e.target.value)} />
+              </Field>
+              {linkedIngredient && (
+                <div className="col-span-2 rounded-xl bg-emerald-50/60 px-3 py-2 text-xs text-emerald-900 ring-1 ring-emerald-100">
+                  <p className="font-medium">保质期参考</p>
+                  <p className="mt-1">{retailShelfHint(linkedIngredient).blurb}</p>
+                  <p className="mt-1 text-emerald-800/90">
+                    买回家后入库默认按 <b>{linkedIngredient.shelfLifeDays} 天</b> 记到期
+                    {linkedIngredient.freezable ? `；冷冻约 ${linkedIngredient.frozenShelfLifeDays ?? 90} 天` : ""}（可在「食材库」调整）。
+                  </p>
+                  {tripShelf && (
+                    <p className="mt-1.5 font-medium text-emerald-950">
+                      <CalendarClock size={12} className="mr-1 inline" />
+                      本趟采购：{tripShelf.shopLine}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
       <PackageNutritionEditor
         enabled={nutritionOn}
@@ -1115,9 +1052,8 @@ function ProductForm({
           取消
         </Button>
         <Button
-          disabled={busy || !name.trim() || !ingId}
+          disabled={busy || !name.trim()}
           onClick={async () => {
-            if (!ingId) return;
             setBusy(true);
             try {
               const per100g = packageNutritionToSave(nutritionOn, nutritionBasis, packNutrition, servingNutrition, servingG);
@@ -1141,7 +1077,7 @@ function ProductForm({
                 portionStyle: buyMode === "count" || piecesPerPack ? "portionable" : portionStyle,
                 price,
                 store: storeName.trim() || undefined,
-                ingredientId: ingId,
+                ingredientId: ingId || undefined,
                 per100g,
                 repeat,
                 lastBoughtAt: product?.lastBoughtAt,
@@ -1193,13 +1129,14 @@ function CompleteTripModal({
           const storage = i.freeze ? "freezer" : (ingredient?.storage ?? "fridge");
           const defDays = defaultShelfLifeDays(ingredient, storage);
           const shelfLife = resolveShelfLifeDays({ ingredient, storage, userDays: i.shelfLifeDays });
-          const shelf = shelfGuideForItem(i, { ...trip, date }, product, ing, entries);
+          const guide = shelfGuideForItem(i, { ...trip, date }, product, ing, entries);
           return (
             <div key={itemKey(i)} className="rounded-lg px-2 py-1.5 hover:bg-gray-50">
               <div className="flex items-center gap-3">
                 {product ? <ProductPhotoPreview product={product} name={product.name} size="sm" /> : <ProductPhotoPreview name="" size="sm" />}
                 <span className="min-w-0 flex-1 text-sm">
-                  {product?.name ?? "商品"}
+                  {product?.name ?? ingredient?.name ?? "未命名"}
+                  {!product && i.ingredientId && <span className="ml-1 text-[10px] text-sky-700">散装</span>}
                   <span className="ml-2 text-xs text-gray-400">{FRIDGE_SLOT_LABEL[slotFor(ingredient, i.freeze)]}</span>
                 </span>
                 {i.buyQty > 0 && (
@@ -1229,7 +1166,13 @@ function CompleteTripModal({
                         if (itemKey(x) !== itemKey(i)) return x;
                         const buyQty = v ?? 0;
                         const packG = x.packG ?? product?.packG;
-                        const buyG = product ? buyGForQty(product, buyQty, ingredient) : packG ? buyQty * packG : 0;
+                        const buyG = product
+                          ? buyGForQty(product, buyQty, ingredient)
+                          : ingredient
+                            ? buyGForLooseQty(ingredient, buyQty)
+                            : packG
+                              ? buyQty * packG
+                              : buyQty;
                         return { ...x, buyQty, buyG };
                       }),
                     )
@@ -1237,20 +1180,20 @@ function CompleteTripModal({
                   className="!h-8 w-24"
                 />
                 <span className="w-10 text-xs text-gray-500">
-                  {i.packG || product?.packG || product?.buyMode === "count" ? buyQtyUnitLabel(product) : "件"}
+                  {product ? buyQtyUnitLabel(product) : i.buyUnit}
                 </span>
               </div>
               {i.buyQty > 0 && (
                 <p className="mt-1 pl-14 text-[11px] text-gray-500">
-                  入库默认 {defDays} 天{shelf.usedDefault ? "。" : `，按你填的 ${shelf.days} 天。`}
+                  入库默认 {defDays} 天{shelfLife.usedDefault ? "。" : `，按你填的 ${shelfLife.days} 天。`}
+                  {guide?.tight ? ` ${guide.shopLine}` : ""}
                 </p>
               )}
-              {shelf.warnings.map((w) => (
+              {shelfLife.warnings.map((w) => (
                 <p key={w} className="mt-0.5 pl-14 text-[11px] text-amber-800">
                   {w}
                 </p>
               ))}
-              {shelf && <p className="mt-1 pl-14 text-[11px] text-emerald-800">{shelf.shopLine}</p>}
             </div>
           );
         })}
